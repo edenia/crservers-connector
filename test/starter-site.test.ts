@@ -104,6 +104,13 @@ describe('first publish', () => {
     await svc.publish({ site: { ...site, protectedDirs: ['blog'] }, fs, facts: facts() });
     expect(fs.text('.htaccess')).toBe('Options -Indexes');
     expect(fs.text('blog/index.html')).toBe('<h1>blog</h1>');
+    // The core's cleanup skips sites with other sites' folders, so placeholder files stay; a later template
+    // change or facts edit still sees an unchanged starter site.
+    const again = await svc.publish({ site: { ...site, protectedDirs: ['blog'] }, fs, facts: facts((f) => (f.languages = ['es'])) });
+    expect(again.mode).toBe('update');
+    expect(fs.text('blog/index.html')).toBe('<h1>blog</h1>');
+    fs.put('index.html.orig', 'edited');
+    await expect(svc.publish({ site: { ...site, protectedDirs: ['blog'] }, fs, facts: facts() })).rejects.toMatchObject({ code: 'not_placeholder' });
   });
 
   it('refuses a frozen site', async () => {

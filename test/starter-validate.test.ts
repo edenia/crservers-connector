@@ -76,6 +76,19 @@ describe('checkText (nothing invented)', () => {
     expect(checkText('Más de 20 años de cocina casera', idx)).toBe('number');
   });
 
+  it('does not take two prices of the facts for a phone', () => {
+    const idx = indexFacts({ business: { name: 'X' }, items: [{ name: 'a', price: '₡4 500' }, { name: 'b', price: '₡8 000' }] });
+    expect(checkText('Precios: 4 500 - 8 000', idx)).toBeNull();
+    expect(checkText('Llame al 8800 4500', idx)).toBe('phone');
+  });
+
+  it('accepts title-case English headings, still checking numbers and addresses', () => {
+    const idx = indexFacts({ business: { name: 'Taller Los Robles', description: 'Restauramos muebles.' } });
+    expect(checkText('Your Wooden Furniture, Like New', idx, 'en')).toBe('name');
+    expect(checkText('Your Wooden Furniture, Like New', idx, 'en', { heading: true })).toBeNull();
+    expect(checkText('Since 1980, Like New', idx, 'en', { heading: true })).toBe('number');
+  });
+
   it('allows WhatsApp only when the business has it', () => {
     expect(checkText('Escríbanos por WhatsApp', indexFacts({ business: { name: 'X' } }))).toBe('name');
     expect(checkText('Escríbanos por WhatsApp', indexFacts({ business: { name: 'X' }, contact_channels: ['WhatsApp'] }))).toBeNull();

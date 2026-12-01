@@ -48,7 +48,7 @@ export type Rejection = 'number' | 'email' | 'phone' | 'url' | 'name' | 'empty' 
 const TUTEO = /(^|[^\p{L}])(tú|tu|tus|ti|te|contigo|vos|tenés|podés|querés|sabés|sos|escribinos|llamanos|visitanos|escríbenos|llámanos|visítanos|contáctanos|contactanos)(?=$|[^\p{L}])/iu;
 
 /** Why a (sanitized) slot text is rejected, or null when it passes. */
-export function checkText(text: string, idx: FactIndex, lang?: 'es' | 'en'): Rejection | null {
+export function checkText(text: string, idx: FactIndex, lang?: 'es' | 'en', opts: { heading?: boolean } = {}): Rejection | null {
   if (!text.trim()) return 'empty';
   if (lang === 'es' && TUTEO.test(text)) return 'tuteo';
   if (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(text)) {
@@ -65,11 +65,15 @@ export function checkText(text: string, idx: FactIndex, lang?: 'es' | 'en'): Rej
   // Phones: 7 or more digits with separators; must be a fact's number.
   for (const p of noEmails.match(/\+?\d[\d\s().-]{5,}\d/g) ?? []) {
     const d = digitsOf(p);
-    if (d.length >= 7 && !idx.digits.some((x) => x === d || x.endsWith(d))) return 'phone';
+    // Numbers that are each in the facts ("4 500 - 8 000", two prices) are not a phone.
+    const groups = p.match(/\d+/g) ?? [];
+    if (d.length >= 7 && !idx.digits.some((x) => x === d || x.endsWith(d)) && !groups.every((g) => idx.digits.includes(g))) return 'phone';
   }
   // Whole digit runs only: "20" is not in a fact that says "2015".
   for (const run of noEmails.match(/\d+/g) ?? []) if (!idx.digits.includes(run)) return 'number';
-  // Proper names: capitalized words that don't start a sentence.
+  // Proper names: capitalized words that don't start a sentence. English headings are often in title case, where
+  // every word is capitalized: there only the numbers, emails, phones and addresses above are checked.
+  if (opts.heading && lang === 'en') return null;
   const re = /[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu;
   let m: RegExpExecArray | null;
   while ((m = re.exec(noEmails))) {

@@ -238,6 +238,18 @@ describe('budget, limits and failures', () => {
     expect(row.finish!.costUsd).toBeGreaterThan(0);
   });
 
+  it('does not send (or charge) the second language once the time is up', async () => {
+    const p = new FakeProvider(async (req) => {
+      await new Promise((ok) => setTimeout(ok, 80)); // finishes after the 50 ms timeout
+      return reviewedAnswer(req);
+    });
+    const { d, ledger } = drafter(p, { timeoutMs: 50 });
+    const res = await d.draft({ serviceId: 15, staff: false, tpl: tpl(), facts: fullFacts });
+    expect(p.requests).toHaveLength(1);
+    expect(res.costUsd).toBeCloseTo((1500 * 4 + 600 * 20) / 1e6, 6);
+    expect([...ledger.rows.values()][0]!.finish!.outcome).toBe('partial');
+  });
+
   it('a provider error in one language keeps the other', async () => {
     const p = new FakeProvider((req) => {
       if (req.lang === 'en') throw new ProviderError('http_529');

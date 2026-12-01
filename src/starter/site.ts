@@ -257,8 +257,11 @@ export class StarterSiteService {
     const latest = (await this.d.core.listReleases(site.id))[0];
     if (!latest || latest.id !== state.releaseId) return false;
     const want = Object.keys(state.files).filter((p) => !isHidden(p) || p === SITE_GUIDE);
-    if (want.length !== live.size || !want.every((p) => live.has(p))) return false;
+    if (!want.every((p) => live.has(p))) return false;
     for (const p of want) if (sha256(await fs.read(p)) !== state.files[p]) return false;
+    // Anything else must be an untouched placeholder file: the core's cleanup skips a site that has other sites'
+    // folders in it, so those can stay next to the starter site.
+    for (const p of live) if (!(p in state.files) && (p === SITE_GUIDE || !isSkeletonPath(p) || !matchesSkeleton(p, await fs.read(p)))) return false;
     return true;
   }
 }

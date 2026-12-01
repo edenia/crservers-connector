@@ -90,6 +90,7 @@ export class StarterDrafter implements Drafter {
     try {
       // One language at a time: the second can't start after the time is up, and a failure in one keeps the other.
       for (const req of reqs) {
+        if (ctrl.signal.aborted) break; // out of time: the next language is never sent (and costs nothing)
         try {
           const res = await provider.call(req, s.maxOutputTokens, ctrl.signal);
           inTok += res.inputTokens;
@@ -137,7 +138,7 @@ export class StarterDrafter implements Drafter {
     for (const [key, spec] of req.keys) {
       const v = stripMarkup(obj[key]);
       if (!v) continue;
-      if (checkText(v, idx, req.lang)) {
+      if (checkText(v, idx, req.lang, { heading: spec.type === 'heading' })) {
         rejected++;
         continue;
       }

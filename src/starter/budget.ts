@@ -50,6 +50,8 @@ export class PgDraftLedger implements DraftLedger {
       await c.query('BEGIN');
       // One claim at a time across the whole service (the monthly sum is global).
       await c.query('SELECT pg_advisory_xact_lock(727004)');
+      // A claim left pending by a crash (pod restart mid-draft) is settled as failed at its reservation.
+      await c.query(`UPDATE starter_drafts SET outcome = 'failed', cost_usd = reserved_usd, finished_at = now() WHERE outcome = 'pending' AND created_at < now() - interval '10 minutes'`);
       const ex = (await c.query('SELECT outcome, slots, facts FROM starter_drafts WHERE service_id = $1 AND staff = $2', [i.serviceId, i.staff])).rows[0];
       if (ex) {
         await c.query('ROLLBACK');

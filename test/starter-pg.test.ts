@@ -40,6 +40,15 @@ describe('starter_drafts (Postgres)', () => {
     expect(await l.get(100, false)).toEqual({ outcome: 'ai', slots: { es: { 'hero.title': 'Hola' } }, facts });
   });
 
+  it('settles a claim left pending by a crash as failed at its reservation', async () => {
+    const l = new PgDraftLedger(pool);
+    const c = await claim(l, 150, 0.2);
+    expect(c.ok).toBe(true);
+    await pool.query(`UPDATE starter_drafts SET created_at = now() - interval '1 hour' WHERE service_id = 150`);
+    await claim(l, 151);
+    expect((await pool.query('SELECT outcome, cost_usd::float AS c FROM starter_drafts WHERE service_id = 150')).rows[0]).toEqual({ outcome: 'failed', c: 0.2 });
+  });
+
   it('refuses a claim that would pass the monthly limit, under the lock', async () => {
     const l = new PgDraftLedger(pool);
     const spent = await l.monthSpend();

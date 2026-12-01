@@ -33,10 +33,10 @@ beforeAll(async () => {
   r = await loadRenderer();
 });
 
-describe('bundled templates (v0.1.0)', () => {
+describe('bundled templates (v0.1.1)', () => {
   it('bundles all five templates', () => {
     expect(r.available().sort()).toEqual(['general', 'restaurante', 'servicios', 'tienda', 'turismo']);
-    expect(r.pinned).toMatch(/^v0\.1\.0 \(fef5db0/);
+    expect(r.pinned).toMatch(/^v0\.1\.1 \(ada4e06/);
   });
 
   it.each(fixtures)('%s: builds draft requests, publishes over the placeholder, re-publishes while unchanged', async (file) => {
@@ -58,7 +58,13 @@ describe('bundled templates (v0.1.0)', () => {
 
     const res = await svc.publish({ site, fs, facts });
     expect(res).toMatchObject({ mode: 'first', draft: 'ai', languages: facts.languages });
-    expect(fs.text('index.html')).toContain(facts.business.name.replace(/&/g, '&amp;'));
+    const esc = (t: string) => t.replace(/[&<>"'{}]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '{': '&#123;', '}': '&#125;' })[c]!);
+    expect(fs.text('index.html')).toContain(esc(facts.business.name));
+    // Customer text never becomes markup: one ld+json block, no injected script.
+    expect(fs.text('index.html')!.match(/application\/ld\+json/g)).toHaveLength(1);
+    expect(fs.text('index.html')).not.toMatch(/<script>alert/);
+    const ld = fs.text('index.html')!.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1]!;
+    expect(JSON.parse(ld).name).toBe(facts.business.name);
     expect([...fs.files.keys()]).toContain('.htcrservers-guide.md');
     expect((await svc.classify(site, fs)).kind).toBe('starter_unchanged');
     const again = await svc.publish({ site, fs, facts });

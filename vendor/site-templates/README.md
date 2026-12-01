@@ -2,7 +2,7 @@
 
 One-page templates that Presencia Digital clients get as their first website, and the renderer that turns a template plus the client's confirmed facts into the site's files. Spec: `docs/connector/SPEC-starter-sites.md` in edenia/hostbill-crsconnect.
 
-**Status:** v0.1.0: all five templates built (`general`, `restaurante`, `servicios`, `tienda`, `turismo`). Photo sets: general has 8; the others reuse fitting general photos until their own sets are added (tourism photos pending).
+**Status:** v0.1.1: all five templates built (`general`, `restaurante`, `servicios`, `tienda`, `turismo`). Photo sets: general has 8; the others reuse fitting general photos until their own sets are added (tourism photos pending).
 
 ## Layout
 

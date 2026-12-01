@@ -9,7 +9,7 @@ import { factsForDraft, shownSlots } from './prompt.js';
 import { stripMarkup } from './sanitize.js';
 import { checkText, indexFacts } from './validate.js';
 import type { Drafter, DraftResult } from './draft.js';
-import { hasTemplateSyntax as hasBraces, type Facts, type GivenSlots, type Lang, type LangTexts, type Renderer, type Template } from './templates.js';
+import { type Facts, type GivenSlots, type Lang, type LangTexts, type Renderer, type Template } from './templates.js';
 
 /**
  * Publishing a starter site (docs/ARCHITECTURE.md, "Starter sites"). The rendered site becomes an ordinary
@@ -158,7 +158,6 @@ export function checkFacts(r: Renderer, raw: unknown, domain: string): Facts {
   } catch (e) {
     throw new StarterError('bad_facts', (e as Error).message.slice(0, 200));
   }
-  if (hasBraces(facts)) throw new StarterError('bad_facts', 'Facts may not contain "{{", "}}" or "<!--crs"');
   if (!r.available().includes(facts.template)) throw new StarterError('bad_facts', `Template "${facts.template}" is not available yet`);
   if (facts.business.domain && facts.business.domain.toLowerCase() !== domain.toLowerCase()) throw new StarterError('bad_facts', 'business.domain is not the site being published');
   // The domain comes from the site registration, not from what the client typed.

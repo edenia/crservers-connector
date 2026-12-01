@@ -124,12 +124,3 @@ export function factStrings(v: unknown, out: string[] = []): string[] {
   else if (v && typeof v === 'object') for (const x of Object.values(v)) factStrings(x, out);
   return out;
 }
-
-/**
- * The renderer expands `{{…}}` tokens after slot and item texts are placed in the page, so braces in customer text
- * could pull in other blocks or make the render fail. Facts with "{{" or "}}" are refused, and slot texts never
- * carry braces (sanitize.ts). Reported to the templates repo (escape braces in the renderer).
- */
-export function hasTemplateSyntax(f: unknown): boolean {
-  return factStrings(f).some((s) => s.includes('{{') || s.includes('}}') || s.includes('<!--crs'));
-}

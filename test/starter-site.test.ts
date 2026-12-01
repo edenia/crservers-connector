@@ -216,13 +216,16 @@ describe('facts', () => {
     expect(() => checkFacts(r, baseFacts, 'otro.example')).toThrow(/not the site/);
   });
 
-  it('refuses invalid facts, templates not in the bundle yet, and template syntax in customer text', () => {
+  it('refuses invalid facts', () => {
     expect(() => checkFacts(r, { ...baseFacts, version: 2 }, DOMAIN)).toThrow(StarterError);
-    const restaurante = { ...structuredClone(baseFacts), template: 'restaurante' };
-    if (!r.available().includes('restaurante')) expect(() => checkFacts(r, restaurante, DOMAIN)).toThrow(/not available/);
-    const evil = structuredClone(baseFacts);
-    evil.items![0]!.text = 'Oferta {{x:ldjson}}';
-    expect(() => checkFacts(r, evil, DOMAIN)).toThrow(/\{\{/);
+  });
+
+  it('publishes template syntax in customer text as plain text (renderer escapes braces since v0.1.1)', async () => {
+    const res = await svc.publish({ site, fs, facts: facts((f) => (f.items![0]!.text = 'Oferta {{x:ldjson}} <!--crs:if bilingual-->')) });
+    expect(res.releaseNumber).toBe(1);
+    const html = fs.text('index.html')!;
+    expect(html).toContain('Oferta &#123;&#123;x:ldjson&#125;&#125;');
+    expect(html.match(/application\/ld\+json/g)).toHaveLength(1);
   });
 });
 

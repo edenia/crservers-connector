@@ -17,8 +17,10 @@ import { validateFacts, fact } from './facts.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 
+// Braces are escaped too: customer text is inserted before the template-token pass, so a fact or slot
+// holding "{{…}}" must never be read as template syntax.
 export const escapeHtml = (s) =>
-  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  String(s).replace(/[&<>"'{}]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '{': '&#123;', '}': '&#125;' })[c]);
 
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
 
@@ -214,7 +216,12 @@ function ldJson(tpl, facts, lang, slots, u) {
     inLanguage: lang === 'es' ? 'es-CR' : 'en',
   };
   // </script> can't appear inside the JSON: escape "<".
-  return `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`;
+  // Braces inside values are written as \u007b / \u007d so customer text can't look like template syntax.
+  const json = JSON.stringify(data, (_, v) => (typeof v === 'string' ? v.replace(/\{/g, '\uE000').replace(/\}/g, '\uE001') : v))
+    .replace(/</g, '\\u003c')
+    .replace(/\uE000/g, '\\u007b')
+    .replace(/\uE001/g, '\\u007d');
+  return `<script type="application/ld+json">${json}</script>`;
 }
 
 function hreflang(facts, u, ctx) {
@@ -347,7 +354,7 @@ export function renderPage(tpl, facts, lang, slots, ctx) {
     }
   });
 
-  if (/\{\{|<!--crs:/.test(html)) throw new Error(`unrendered template syntax left in ${tpl.name} (${lang})`);
+  { const m = /\{\{|<!--crs:/.exec(html); if (m) throw new Error(`unrendered template syntax left in ${tpl.name} (${lang}): ${html.slice(Math.max(0, m.index - 60), m.index + 40)}`); }
   return html;
 }
 
@@ -431,10 +438,13 @@ function guide(tpl, facts) {
     facts.languages.length > 1
       ? `El sitio está en ${langs[0]} (en la raíz, \`index.html\`) y ${langs[1]} (en \`${facts.languages[1]}/index.html\`). Un cambio de contenido va en los dos idiomas.`
       : `El sitio está solo en ${langs[0]} (\`index.html\`). Si el dueño pide el otro idioma, siga "Agregar el segundo idioma".`;
-  return tpl.guide
-    .replaceAll('{business.name}', facts.business.name)
-    .replaceAll('{business.domain}', facts.business.domain ?? 'su dominio')
-    .replaceAll('{template}', tpl.manifest.label_es)
-    .replaceAll('{languages}', langLine)
-    .replaceAll('{template_version}', tpl.manifest.version);
+  // One pass, so a business name holding "{languages}" (or any placeholder) is never expanded again.
+  const values = {
+    'business.name': facts.business.name,
+    'business.domain': facts.business.domain ?? 'su dominio',
+    template: tpl.manifest.label_es,
+    languages: langLine,
+    template_version: tpl.manifest.version,
+  };
+  return tpl.guide.replace(/\{(business\.name|business\.domain|template|languages|template_version)\}/g, (_, k) => values[k]);
 }

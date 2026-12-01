@@ -135,7 +135,7 @@ Every Presencia Digital service can get a one-page starter site right after paym
 
 Hidden files (`.htaccess`, `.well-known/`) and the folders of other sites (subdomains) are not part of the check and are never touched.
 
-Facts are validated with the templates repo's `validateFacts`. Facts containing `{{`, `}}` or `<!--crs` are refused (`bad_facts`): the renderer expands its tokens after placing slot and item text, so customer text must not carry them (reported to the templates repo).
+Facts are validated with the templates repo's `validateFacts`. Customer text is always escaped by the renderer, braces included (templates v0.1.1), so template syntax typed into the facts shows as plain text.
 
 **Publishing.** If the bundle can't be loaded at start-up, only the starter endpoint is off (`starter_disabled` log line); AI Connect starts as usual. The renderer and templates of edenia/crservers-site-templates are bundled in the image at a pinned commit or tag (`vendor/site-templates`, `scripts/vendor-templates.sh`; `PINNED` names it, and the start-up log line shows it). The rendered files go through the deploy core as an ordinary draft, preview and publish, released by "Sitio inicial / Starter site": release history, undo and the placeholder cleanup work as for any publish, and the site guide is written with the site. A re-publish while unchanged removes the files of the previous starter version that the new one lacks. The connector records the files and hashes it wrote, the facts and the slot texts (`starter_sites`), to tell later whether the site is unchanged.
 

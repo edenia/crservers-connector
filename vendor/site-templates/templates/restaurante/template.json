@@ -5,9 +5,11 @@
   "version": "0.1.0",
   "schema_type": "Restaurant",
   "photos": [
-    "kitchen-vegetables",
-    "plants-table",
-    "wood-texture"
+    "coffee-latte",
+    "dining-hall",
+    "coffee-outdoor",
+    "plated-dish",
+    "kitchen-vegetables"
   ],
   "sections": [
     {

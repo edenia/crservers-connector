@@ -5,10 +5,12 @@
   "version": "0.1.0",
   "schema_type": "Store",
   "photos": [
+    "clay-pots",
+    "handmade-soaps",
+    "beeswax-candles",
+    "market-jars",
     "shop-lamps",
-    "hands-wood",
-    "plants-table",
-    "wood-texture"
+    "hands-wood"
   ],
   "sections": [
     {

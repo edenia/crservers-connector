@@ -33,10 +33,10 @@ beforeAll(async () => {
   r = await loadRenderer();
 });
 
-describe('bundled templates (v0.1.1)', () => {
+describe('bundled templates (v0.1.2)', () => {
   it('bundles all five templates', () => {
     expect(r.available().sort()).toEqual(['general', 'restaurante', 'servicios', 'tienda', 'turismo']);
-    expect(r.pinned).toMatch(/^v0\.1\.1 \(ada4e06/);
+    expect(r.pinned).toMatch(/^v0\.1\.2 \(de2de8e/);
   });
 
   it.each(fixtures)('%s: builds draft requests, publishes over the placeholder, re-publishes while unchanged', async (file) => {
@@ -44,6 +44,7 @@ describe('bundled templates (v0.1.1)', () => {
     const domain = `${file.replace('.json', '')}.example`;
     const facts = checkFacts(r, { ...raw, business: { ...raw.business, domain: undefined } }, domain);
     const tpl = r.loadTemplate(facts.template);
+    expect(tpl.photos.length).toBeGreaterThan(1); // a real set, so the draft is offered a choice
     for (const lang of facts.languages) {
       const req = buildRequest(r, tpl, facts, lang, shownSlots(r, tpl, facts));
       expect(req.keys.size).toBeGreaterThan(0);
@@ -66,6 +67,9 @@ describe('bundled templates (v0.1.1)', () => {
     const ld = fs.text('index.html')!.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1]!;
     expect(JSON.parse(ld).name).toBe(facts.business.name);
     expect([...fs.files.keys()]).toContain('.htcrservers-guide.md');
+    // Only the chosen photo is published, not the whole set.
+    expect([...fs.files.keys()].filter((p) => /^images\/hero\.jpg$/.test(p))).toHaveLength(1);
+    expect([...fs.files.keys()].filter((p) => p.startsWith('images/')).length).toBeLessThanOrEqual(8);
     expect((await svc.classify(site, fs)).kind).toBe('starter_unchanged');
     const again = await svc.publish({ site, fs, facts });
     expect(again.mode).toBe('update');

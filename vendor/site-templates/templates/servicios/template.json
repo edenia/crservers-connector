@@ -5,9 +5,13 @@
   "version": "0.1.0",
   "schema_type": "ProfessionalService",
   "photos": [
+    "meeting-city",
+    "meeting-glass",
+    "treatment-room",
+    "dental-office",
+    "lobby-plants",
     "desk-lamp",
-    "plants-table",
-    "wood-texture"
+    "plants-table"
   ],
   "sections": [
     {

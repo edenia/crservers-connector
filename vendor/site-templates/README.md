@@ -2,7 +2,7 @@
 
 One-page templates that Presencia Digital clients get as their first website, and the renderer that turns a template plus the client's confirmed facts into the site's files. Spec: `docs/connector/SPEC-starter-sites.md` in edenia/hostbill-crsconnect.
 
-**Status:** v0.1.1: all five templates built (`general`, `restaurante`, `servicios`, `tienda`, `turismo`). Photo sets: general has 8; the others reuse fitting general photos until their own sets are added (tourism photos pending).
+**Status:** v0.1.2: all five templates built (`general`, `restaurante`, `servicios`, `tienda`, `turismo`), each with its own hero photo set (26 photos in `shared/photos.json`).
 
 ## Layout
 
@@ -39,15 +39,17 @@ The AI draft is asked only for slots of shown sections, as JSON `{ "<slot id>": 
 - Links (WhatsApp, call, Waze, Google Maps, email, social) and the `ld+json` block are built from facts, never from slot text.
 - The output always includes `index.html` (and `<lang>/index.html`), `404.html`, `robots.txt`, `sitemap.xml` (when the domain is known), `llms.txt`, `.htcrservers-guide.md`, `assets/` and `images/`.
 
-### Connector endpoint (to build in crservers-connector)
+### Connector endpoint (built in edenia/crservers-connector#84)
 
-`POST /client-area/starter-site`, same API key and IP lock as `/client-area/events`.
+`POST /client-area/starter-site`, same API key, IP lock and signing as `/client-area/events` (`at` timestamp and `nonce`, replay-protected).
 
-Request: `{ "service_id": 123, "facts": { …facts v1, including the confirmed `photo`… }, "registration": { …same fields as the consent exchange… } }`
+Request: `{ "service_id": 123, "action": "publish" | "check", "client_id": "…" (optional), "facts": { …facts v1, including the confirmed `photo`… }, "registration": { …the ClientAreaSite fields the consent exchange sends… }, "at": …, "nonce": "…" }`. `action` defaults to `publish`.
 
-- Refuses with `409 not_placeholder` unless every file on the site matches the placeholder list, or the site is unchanged since its starter release.
-- Runs the AI draft once per service (`starter_drafts`), falls back to plain substitution, renders with this repo's renderer at a pinned tag, publishes release "Sitio inicial / Starter site".
-- Response: `{ "ok": true, "release_id": "…", "draft": "ai" | "plain", "url": "https://<domain>/" }`, or `{ "ok": false, "error": "not_placeholder" | "bad_facts" | "registration_failed" | "publish_failed", "detail": "…" }`.
+- **check** answers `{ "ok": true, "state": "placeholder" | "starter_unchanged" | "changed" | "unknown" }`, so the client area knows whether to show the wizard, "Cambiar plantilla / Editar datos", or neither.
+- **publish** refuses with `409 not_placeholder` unless the site holds only placeholder files or is unchanged since its starter release. It runs the AI draft once per service (`starter_drafts`), falls back to plain substitution, renders with this repo's renderer at a pinned tag, and publishes release "Sitio inicial / Starter site".
+- Photo order: `facts.photo`, else the photo kept from the last starter publish, else the AI draft's pick (an enum of the template's ids), else `suggestPhoto`.
+- Publish answer: `{ "ok": true, "release_id": "…", "release_number": 1, "draft": "ai" | "plain", "languages": ["es"], "url": "https://<domain>/" }`.
+- Errors: `{ "ok": false, "error": "not_placeholder" | "bad_facts" | "bad_request" | "registration_failed" | "publish_failed" | "site_frozen" | "busy" | "replay", "detail": "…" }`.
 
 ## Photos
 

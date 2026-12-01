@@ -5,8 +5,11 @@
   "version": "0.1.0",
   "schema_type": "LodgingBusiness",
   "photos": [
-    "plants-table",
-    "wood-texture"
+    "beach-tropical",
+    "cabin-trees",
+    "beach-sunrise",
+    "tropical-leaves",
+    "garden-waterfall"
   ],
   "sections": [
     {

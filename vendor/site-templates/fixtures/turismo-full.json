@@ -1,0 +1,10 @@
+{
+  "version": 1, "template": "turismo", "languages": ["en", "es"],
+  "business": { "name": "Cabinas Los Guayabos", "description": "Four wooden cabins surrounded by forest, ten minutes from the beach. Every cabin has a kitchen and a private porch.", "domain": "losguayabos.example" },
+  "contact": { "whatsapp": "+50660000004", "email": "stay@losguayabos.example" },
+  "location": { "area": "Puerto Viejo de Talamanca", "lat": 9.6560, "lon": -82.7530 },
+  "items": [
+    { "name": "Garden cabin", "text": "For two people, queen bed.", "price": "from $70 per night" },
+    { "name": "Family cabin", "text": "Up to five people, two bedrooms.", "price": "from $120 per night" }
+  ]
+}

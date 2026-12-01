@@ -70,6 +70,28 @@ describe('checkText (nothing invented)', () => {
     expect(checkText(text, idx)).toBe(why);
   });
 
+  it('matches whole numbers only: 20 is not in a fact that says 2015', () => {
+    const idx = indexFacts({ business: { name: 'Soda Doña Rosa', description: 'Cocina casera desde 2015.' } });
+    expect(checkText('Cocina casera desde 2015', idx)).toBeNull();
+    expect(checkText('Más de 20 años de cocina casera', idx)).toBe('number');
+  });
+
+  it('allows WhatsApp only when the business has it', () => {
+    expect(checkText('Escríbanos por WhatsApp', indexFacts({ business: { name: 'X' } }))).toBe('name');
+    expect(checkText('Escríbanos por WhatsApp', indexFacts({ business: { name: 'X' }, contact_channels: ['WhatsApp'] }))).toBeNull();
+  });
+
+  it.each(['Escríbenos hoy', 'Te esperamos', 'Visitá nuestra tienda, vos sabés', 'Tu mueble como nuevo', 'Si tenés dudas, llamanos'])('rejects informal Spanish: %j', (text) => {
+    expect(checkText(text, indexFacts({ business: { name: 'X' } }), 'es')).toBe('tuteo');
+  });
+
+  it('accepts usted, and does not apply the usted check to English', () => {
+    const idx = indexFacts({ business: { name: 'X' } });
+    expect(checkText('Lo esperamos con gusto', idx, 'es')).toBeNull();
+    expect(checkText('Su mueble como nuevo', idx, 'es')).toBeNull();
+    expect(checkText('We look forward to seeing you', idx, 'en')).toBeNull();
+  });
+
   it('accepts facts the model was given: area, business name, Costa Rica, WhatsApp', () => {
     const idx = indexFacts(factsForDraft(r, facts, shownSlots(r, r.loadTemplate('general'), facts), false));
     expect(checkText('Taller de muebles en Santa Ana, Costa Rica', idx)).toBeNull();

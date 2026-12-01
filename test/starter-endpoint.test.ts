@@ -19,7 +19,7 @@ import { fullSkeletonFiles } from './fixtures/skeleton.js';
 const KEY = randomBytes(32);
 const DOMAIN = 'tallerlosrobles.example';
 const facts = JSON.parse(readFileSync(new URL('../vendor/site-templates/fixtures/general-full.json', import.meta.url), 'utf8'));
-const FTP_PASSWORD = 'ftp-pass-DO-NOT-LOG-123456';
+const FTP_PASSWORD = 'fake-ftp-password-for-the-log-test';
 
 function seal(obj: unknown): string {
   const iv = randomBytes(12);
@@ -106,7 +106,8 @@ describe('POST /client-area/starter-site', () => {
     const res = await call({ service_id: 16, facts, registration: { domain: DOMAIN, kind: 'main', site_setup: setup() } });
     spy.mockRestore();
     expect(res.status).toBe(200);
-    expect(res.json).toEqual({ ok: true, release_id: expect.any(String), release_number: 1, draft: 'plain', url: `https://${DOMAIN}/` });
+    // No AI key here: plain substitution, so only the main language is published.
+    expect(res.json).toEqual({ ok: true, release_id: expect.any(String), release_number: 1, draft: 'plain', url: `https://${DOMAIN}/`, languages: ['es'] });
     expect((await sites.byAccount(16, DOMAIN))?.ftpUser).toBe(`crsconnect@${DOMAIN}`);
     expect(fs.text('index.html')).toContain('Taller Los Robles');
     const all = lines.join('\n');

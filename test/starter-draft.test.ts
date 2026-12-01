@@ -12,7 +12,7 @@ const reviewed = JSON.parse(readFileSync(new URL('../vendor/site-templates/fixtu
 const fullFacts = JSON.parse(readFileSync(new URL('../vendor/site-templates/fixtures/general-full.json', import.meta.url), 'utf8')) as Facts;
 
 const SETTINGS: DraftSettings = { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 1, monthlyUsd: 20, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 };
-const SECRET = 'sk-test-DO-NOT-LOG-0123456789';
+const SECRET = 'fake-provider-key-for-the-log-test';
 
 /** Answers each language with `answer(req)`; records requests. */
 class FakeProvider implements DraftProvider {
@@ -66,7 +66,8 @@ describe('the request', () => {
     const block = req.user.match(/<business_facts>\n([\s\S]*)\n<\/business_facts>/)![1]!;
     const data = JSON.parse(block);
     // The offer slots may use the items (names and texts only).
-    expect(Object.keys(data).sort()).toEqual(['business', 'items', 'location']);
+    expect(Object.keys(data).sort()).toEqual(['business', 'contact_channels', 'items', 'location']);
+    expect(data.contact_channels).toEqual(['WhatsApp', 'phone', 'email']); // names only, never the values
     expect(data.items[1]).toEqual({ name: 'Muebles a la medida', text: 'Diseñamos con usted la pieza que necesita.' });
     expect(req.user).not.toContain('+50660000000');
     expect(req.user).not.toContain('instagram');

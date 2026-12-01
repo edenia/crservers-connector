@@ -115,13 +115,31 @@ describe('while unchanged since the starter release', () => {
   it('a facts edit re-publishes with the stored texts, plain text only for the slots of changed facts, and no new draft', async () => {
     await svc.publish({ site, fs, facts: facts() });
     expect(provider.calls).toBe(2);
-    const res = await svc.publish({ site, fs, facts: facts((f) => (f.location!.area = 'Escazú')) });
+    const res = await svc.publish({
+      site, fs,
+      facts: facts((f) => {
+        f.location!.area = 'Escazú';
+        f.business.description = f.business.description!.replace('Santa Ana', 'Escazú');
+      }),
+    });
     expect(res).toMatchObject({ mode: 'update', releaseNumber: 2, draft: 'ai' });
     expect(provider.calls).toBe(2);
     const html = fs.text('index.html')!;
     expect(html).toContain(reviewed.es['hero.title']); // hero.title uses business.name only
     expect(html).not.toContain(reviewed.es['hero.kicker']); // uses location.area: plain substitution now
     expect(html).toContain('Escazú, Costa Rica');
+    // about.title lists only business.name, but its text named the old area: checked again, it goes too.
+    expect(reviewed.es['about.title']).toContain('Santa Ana');
+    expect(html).not.toContain(reviewed.es['about.title']);
+    expect(html).not.toContain('Santa Ana');
+  });
+
+  it('publishes only the main language when the second has no written text (draft off or failed)', async () => {
+    const off = new StarterSiteService({ renderer: r, core, drafter: new StarterDrafter({ renderer: r, ledger, provider: null, settings: { enabled: false, maxOutputTokens: 1, maxUsdPerDraft: 1, monthlyUsd: 1, timeoutMs: 1000, priceInPerMTok: 1, priceOutPerMTok: 1 } }), ledger, store, lock: memoryServiceLock() });
+    const res = await off.publish({ site, fs, facts: facts() });
+    expect(res).toMatchObject({ draft: 'plain', languages: ['es'] });
+    expect(livePaths()).not.toContain('en/index.html');
+    expect(fs.text('index.html')).not.toContain('hreflang');
   });
 
   it('a template or language change removes files the new version no longer has', async () => {

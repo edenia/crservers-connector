@@ -137,7 +137,7 @@ export class StarterDrafter implements Drafter {
     for (const [key, spec] of req.keys) {
       const v = stripMarkup(obj[key]);
       if (!v) continue;
-      if (checkText(v, idx)) {
+      if (checkText(v, idx, req.lang)) {
         rejected++;
         continue;
       }
@@ -150,7 +150,7 @@ export class StarterDrafter implements Drafter {
         const name = stripMarkup(o.name);
         const text = stripMarkup(o.text);
         const src = facts.items![i]!;
-        return { name: name && !checkText(name, idx) ? name : '', text: src.text && text && !checkText(text, idx) ? text : '' };
+        return { name: name && !checkText(name, idx, req.lang) ? name : '', text: src.text && text && !checkText(text, idx, req.lang) ? text : '' };
       });
       // All or nothing: half-translated items read worse than the items as the client typed them.
       if (out.every((x, i) => x.name && (x.text || !facts.items![i]!.text))) items = out;

@@ -16,7 +16,8 @@ import type { Renderer } from './templates.js';
  *         registration: { domain, kind?, protected_dirs?, site_setup? } }
  *   registration carries what the consent exchange carries today: the domain, its layout, and (first time) the
  *   deploy user sealed as in the code exchange (node host, user, password; src/auth/sitesetup.ts).
- * Answer: { ok: true, release_id, release_number, draft: "ai" | "plain", url }
+ * Answer: { ok: true, release_id, release_number, draft: "ai" | "plain", url, languages }
+ *   `languages` is what was published: the second language is left out when the draft gave no text for it.
  *      or { ok: false, error: "not_placeholder" | "bad_facts" | "registration_failed" | "publish_failed" | "site_frozen" | "busy" | "replay" | "bad_request", detail }
  */
 export interface StarterEndpointDeps {
@@ -90,7 +91,7 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
       const r = await d.service.publish({ site, fs: await d.openFs(site.id), facts });
       log({ service_id: serviceId, ok: true, release: r.releaseNumber, draft: r.draft, draft_outcome: r.draftOutcome, mode: r.mode, template: facts.template, languages: facts.languages.length });
       d.support?.record({ kind: 'starter_site', ok: true, serviceId, siteIds: [site.id] });
-      res.json({ ok: true, release_id: r.releaseId, release_number: r.releaseNumber, draft: r.draft, url: r.url });
+      res.json({ ok: true, release_id: r.releaseId, release_number: r.releaseNumber, draft: r.draft, url: r.url, languages: r.languages });
     } catch (e) {
       if (e instanceof StarterError) return fail(e.code, e.detail, [site.id]);
       console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_site_error', service_id: serviceId, error: (e as Error).message.slice(0, 200) }));

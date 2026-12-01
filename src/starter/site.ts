@@ -5,7 +5,9 @@ import type { SiteFs } from '../deploy/sitefs.js';
 import { isSkeletonPath, matchesSkeleton } from '../deploy/skeleton.js';
 import type { Site } from '../sites.js';
 import type { DraftLedger } from './budget.js';
+import { factsForDraft, shownSlots } from './prompt.js';
 import { stripMarkup } from './sanitize.js';
+import { checkText, indexFacts } from './validate.js';
 import type { Drafter, DraftResult } from './draft.js';
 import { hasTemplateSyntax as hasBraces, type Facts, type GivenSlots, type Lang, type LangTexts, type Renderer, type Template } from './templates.js';
 
@@ -140,6 +142,8 @@ export interface StarterResult {
   draftOutcome: string;
   url: string;
   mode: 'first' | 'update';
+  /** Languages published. The second language is left out when it has no written text (draft off or failed). */
+  languages: Lang[];
 }
 
 /** Hidden files (.htaccess, .well-known/) are not site pages; the guide is checked on its own. */
@@ -171,7 +175,8 @@ export class StarterSiteService {
    * replaces the draft with texts staff reviewed (CLI). Throws StarterError.
    */
   async publish(input: { site: Site; fs: SiteFs; facts: Facts; staff?: boolean; given?: GivenSlots }): Promise<StarterResult> {
-    const { site, fs, facts } = input;
+    const { site, fs } = input;
+    let facts = input.facts;
     if (site.status !== 'active') throw new StarterError('site_frozen', 'Publishing is paused for this service');
     return this.d.lock(site.serviceId, async () => {
       const tpl = this.d.renderer.loadTemplate(facts.template);
@@ -204,6 +209,10 @@ export class StarterSiteService {
       }
       given = onlyLanguages(given, facts.languages);
       const usedAi = Object.values(given).some((g) => g && Object.keys(g).length > 0);
+      // Plain substitution can only repeat the facts as the client typed them, in one language: without written
+      // text for the second language, publish the main language only (the client area tells the client).
+      const second = facts.languages[1];
+      if (second && !hasText(given[second])) facts = { ...facts, languages: [facts.languages[0]!] };
 
       const files = this.d.renderer.renderSite(facts, given);
       const guide = files.get(SITE_GUIDE);
@@ -233,7 +242,7 @@ export class StarterSiteService {
           releaseNumber: release.number,
         });
         await this.d.audit?.add(site.id, 'owner', 'starter_site', { release: release.number, template: facts.template, template_version: tpl.manifest.version, languages: facts.languages, draft: usedAi ? 'ai' : 'plain', mode, staff: Boolean(input.staff) });
-        return { releaseId: release.id, releaseNumber: release.number, draft: usedAi ? 'ai' : 'plain', draftOutcome: outcome, url: `https://${site.domain}/`, mode };
+        return { releaseId: release.id, releaseNumber: release.number, draft: usedAi ? 'ai' : 'plain', draftOutcome: outcome, url: `https://${site.domain}/`, mode, languages: facts.languages };
       } catch (e) {
         await this.d.core.discardDraft(draft.id, site.id).catch(() => undefined);
         if (e instanceof StarterError) throw e;
@@ -273,6 +282,8 @@ async function placeholderOnly(fs: SiteFs, live: Set<string>): Promise<boolean> 
   return true;
 }
 
+const hasText = (g: LangTexts | undefined) => Boolean(g && Object.entries(g).some(([k, v]) => k !== 'items' && typeof v === 'string' && v.trim()));
+
 function onlyLanguages(given: GivenSlots, langs: Lang[]): GivenSlots {
   const out: GivenSlots = {};
   for (const l of langs) if (given[l]) out[l] = given[l];
@@ -284,6 +295,8 @@ function onlyLanguages(given: GivenSlots, langs: Lang[]): GivenSlots {
  * translations go when the items changed. A template change keeps the slots both templates share.
  */
 export function reuseTexts(r: Renderer, tpl: Template, given: GivenSlots, oldFacts: Facts, newFacts: Facts): GivenSlots {
+  // Kept texts are checked again against the new facts: a text may mention a fact its slot doesn't list.
+  const idx = indexFacts(factsForDraft(r, newFacts, shownSlots(r, tpl, newFacts), true));
   const same = (p: string) => JSON.stringify(r.fact(oldFacts, p) ?? null) === JSON.stringify(r.fact(newFacts, p) ?? null);
   const ids = new Map(tpl.manifest.slots.map((s) => [s.id, s]));
   const out: GivenSlots = {};
@@ -294,7 +307,7 @@ export function reuseTexts(r: Renderer, tpl: Template, given: GivenSlots, oldFac
     for (const [id, text] of Object.entries(g)) {
       if (id === 'items' || typeof text !== 'string') continue;
       const spec = ids.get(id);
-      if (spec && ['business.name', ...spec.facts].every(same)) keep[id] = text;
+      if (spec && ['business.name', ...spec.facts].every(same) && !checkText(text, idx, lang)) keep[id] = text;
     }
     const itemsSame = JSON.stringify((oldFacts.items ?? []).map(({ name, text }) => [name, text ?? ''])) === JSON.stringify((newFacts.items ?? []).map(({ name, text }) => [name, text ?? '']));
     if (g.items && itemsSame) keep.items = g.items;

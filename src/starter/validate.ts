@@ -9,8 +9,9 @@ import { factStrings, type Facts } from './templates.js';
  * an ordinary word, so a name there passes (known limit, stated in the docs).
  */
 
-/** Words allowed without being in the facts: the country every site is in, and the WhatsApp action. */
-const ALWAYS_OK = ['costa rica', 'whatsapp'];
+/** Words allowed without being in the facts: the country every site is in. (WhatsApp is allowed only when the
+ * business has it: prompt.ts sends the available contact channels by name, never their values.) */
+const ALWAYS_OK = ['costa rica'];
 
 const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const digitsOf = (s: string) => s.replace(/\D/g, '');
@@ -41,11 +42,15 @@ export function indexFacts(facts: Partial<Facts> | Record<string, unknown>): Fac
   return { words, digits, emails, names };
 }
 
-export type Rejection = 'number' | 'email' | 'phone' | 'url' | 'name' | 'empty';
+export type Rejection = 'number' | 'email' | 'phone' | 'url' | 'name' | 'empty' | 'tuteo';
+
+/** Informal "tú"/"vos" forms: Spanish copy always uses "usted" (brand rule). */
+const TUTEO = /(^|[^\p{L}])(tú|tu|tus|ti|te|contigo|vos|tenés|podés|querés|sabés|sos|escribinos|llamanos|visitanos|escríbenos|llámanos|visítanos|contáctanos|contactanos)(?=$|[^\p{L}])/iu;
 
 /** Why a (sanitized) slot text is rejected, or null when it passes. */
-export function checkText(text: string, idx: FactIndex): Rejection | null {
+export function checkText(text: string, idx: FactIndex, lang?: 'es' | 'en'): Rejection | null {
   if (!text.trim()) return 'empty';
+  if (lang === 'es' && TUTEO.test(text)) return 'tuteo';
   if (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(text)) {
     for (const e of text.match(/[^\s@,;:()]+@[^\s@,;:()]+\.[^\s@,;:()]*[^\s@,;:().]/g) ?? []) if (!idx.emails.has(e.toLowerCase())) return 'email';
   }
@@ -62,7 +67,8 @@ export function checkText(text: string, idx: FactIndex): Rejection | null {
     const d = digitsOf(p);
     if (d.length >= 7 && !idx.digits.some((x) => x === d || x.endsWith(d))) return 'phone';
   }
-  for (const run of noEmails.match(/\d+/g) ?? []) if (!idx.digits.some((x) => x.includes(run))) return 'number';
+  // Whole digit runs only: "20" is not in a fact that says "2015".
+  for (const run of noEmails.match(/\d+/g) ?? []) if (!idx.digits.includes(run)) return 'number';
   // Proper names: capitalized words that don't start a sentence.
   const re = /[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu;
   let m: RegExpExecArray | null;

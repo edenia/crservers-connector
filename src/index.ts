@@ -58,13 +58,17 @@ const feedback = new FeedbackService(pool, clientArea);
 const stopFeedbackRetry = scheduleFeedbackRetry(feedback);
 const mcp = { core, sites, preview, approvals, uploads, audit, openFs, appName, layout, support, feedback };
 
-const starter = await createStarter({ cfg, pool, core, support, audit });
-console.log(`starter sites: templates ${starter.renderer.pinned} (${starter.renderer.available().join(', ')}); AI drafts ${cfg.STARTER_AI_DRAFTS === 'on' && cfg.STARTER_AI_KEY ? `on (${cfg.STARTER_AI_PROVIDER} ${cfg.STARTER_AI_MODEL})` : 'off'}`);
+// Starter sites must never keep AI Connect from starting: a broken bundle turns only the starter endpoint off.
+const starter = await createStarter({ cfg, pool, core, support, audit }).catch((e: Error) => {
+  console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_disabled', error: e.message.slice(0, 200) }));
+  return null;
+});
+if (starter) console.log(`starter sites: templates ${starter.renderer.pinned} (${starter.renderer.available().join(', ')}); AI drafts ${cfg.STARTER_AI_DRAFTS === 'on' && cfg.STARTER_AI_KEY ? `on (${cfg.STARTER_AI_PROVIDER} ${cfg.STARTER_AI_MODEL})` : 'off'}`);
 const starterStore = new PgStarterStore(pool);
 const app = createApp({
   provider, issuer: cfg.PUBLIC_URL, mcpUrl: cfg.mcpUrl, mcp, preview, approvals, uploads, clientApi, openaiAppsChallenge: cfg.OPENAI_APPS_CHALLENGE,
   events: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), forgetStarter: (id) => starterStore.forgetService(id) },
-  starter: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), renderer: starter.renderer, service: starter.service, openFs, support },
+  ...(starter ? { starter: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), renderer: starter.renderer, service: starter.service, openFs, support } } : {}),
 });
 const server = app.listen(cfg.PORT, () => console.log(`crservers-connector listening on :${cfg.PORT} (${cfg.PUBLIC_URL})`));
 

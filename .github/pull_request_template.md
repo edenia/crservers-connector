@@ -17,3 +17,7 @@ Every change that a client, an AI assistant or an operator can notice ships with
 
 - [ ] Adds or changes tools: refresh the tools in the ChatGPT apps after release
 - [ ] Needs a migration (`src/db/migrate.ts`)
+
+## Public repository
+
+- [ ] The title, description, commits and changed files name no client, client domain or hosting account, and hold no secrets or internal addresses

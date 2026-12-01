@@ -19,7 +19,7 @@ export const skeletonFiles = (domain: string): Record<string, Buffer> => ({
 
 const ASSETS = ['Roboto-OFL.txt', 'apple-icon.png', 'favicon.ico', 'gear-shadow.png', 'gear.png', 'icon.png', 'icon.svg', 'og.jpg', 'roboto-latin-variable.woff2'];
 
-/** Every file a new account's web root gets from the current skeleton (as on prosperacoffee.com, 2026-10-30). */
+/** Every file a new account's web root gets from the current skeleton (as on a new account, 2026-10-30). */
 export const fullSkeletonFiles = (domain: string): Record<string, Buffer> => ({
   ...skeletonFiles(domain),
   'index.html.orig': skeletonFixture('index.html'), // the control panel fills in index.html only

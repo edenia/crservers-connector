@@ -2,7 +2,7 @@
 
 One-page templates that Presencia Digital clients get as their first website, and the renderer that turns a template plus the client's confirmed facts into the site's files. Spec: `docs/connector/SPEC-starter-sites.md` in edenia/hostbill-crsconnect.
 
-**Status:** v0.1.2: all five templates built (`general`, `restaurante`, `servicios`, `tienda`, `turismo`), each with its own hero photo set (26 photos in `shared/photos.json`).
+**Status:** v0.1.3: all five templates built (`general`, `restaurante`, `servicios`, `tienda`, `turismo`), each with its own hero photo set (26 photos in `shared/photos.json`).
 
 ## Layout
 
@@ -41,7 +41,7 @@ The AI draft is asked only for slots of shown sections, as JSON `{ "<slot id>": 
 
 ### Connector endpoint (built in edenia/crservers-connector#84)
 
-`POST /client-area/starter-site`, same API key, IP lock and signing as `/client-area/events` (`at` timestamp and `nonce`, replay-protected).
+`POST /client-area/starter-site`, signed the same way as `/client-area/events`: an HMAC signature over the body, an `at` timestamp and a single-use `nonce` (replays are refused).
 
 Request: `{ "service_id": 123, "action": "publish" | "check", "client_id": "…" (optional), "facts": { …facts v1, including the confirmed `photo`… }, "registration": { …the ClientAreaSite fields the consent exchange sends… }, "at": …, "nonce": "…" }`. `action` defaults to `publish`.
 
@@ -58,7 +58,7 @@ Hero photos live in a shared catalog, `shared/photos.json` (id, kind, keywords, 
 - **The client picks the photo** in the wizard (`facts.photo`), or uploads their own later with the assistant.
 - **Pre-selection:** `suggestPhoto(template, facts)` matches the photo keywords against the business name and description; the AI draft may return `photo` (an id the template offers). Either way the client confirms. The photo changes no text.
 - Only the chosen photo is copied into the site's `images/`.
-- Sources: Unsplash (free licence, commercial use, no credit required; we still record photographer and link) and costaricaphotos.com for the tourism template, where reuse is confirmed.
+- Sources: Unsplash (free licence, commercial use, no credit required; we still record photographer and link) and our own photo archive only where reuse on client sites is confirmed.
 
 Never use a photo that shows an identifiable real business (hotel, shop, restaurant, signage or branded vehicles), a recognisable person, or a licence plate: a client's site must not look like someone else's business.
 

@@ -2,7 +2,7 @@
   "version": 1, "template": "restaurante", "languages": ["es"],
   "business": { "name": "Soda El Fogón", "description": "Comida casera costarricense hecha al momento: casados, gallo pinto y postres de la casa. Atendemos a la hora del almuerzo y preparamos pedidos para llevar.", "domain": "sodaelfogon.example" },
   "photo": "kitchen-vegetables",
-  "contact": { "whatsapp": "+50660000001", "phone": "+50622000001" },
+  "contact": { "whatsapp": "+50600000001", "phone": "+50600000012" },
   "location": { "address": "Costado norte del parque", "area": "Grecia" },
   "hours": [ { "days": ["mon","tue","wed","thu","fri"], "open": "07:00", "close": "16:00" }, { "days": ["sat"], "open": "08:00", "close": "14:00" } ],
   "items": [

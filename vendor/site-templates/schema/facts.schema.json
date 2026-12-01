@@ -73,7 +73,7 @@
         "whatsapp": {
           "type": "string",
           "pattern": "^\\+[1-9][0-9]{7,14}$",
-          "description": "E.164, for example +50660000000."
+          "description": "E.164, for example +50600000001."
         },
         "phone": {
           "type": "string",

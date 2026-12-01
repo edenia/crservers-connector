@@ -114,10 +114,10 @@ describe('checkText (nothing invented)', () => {
   it('rejects a phone or email that are facts but were not given to the model for that slot', () => {
     // The general template's slots don't use contact facts, so they are not in the draft data at all.
     const data = factsForDraft(r, facts, shownSlots(r, r.loadTemplate('general'), facts), false);
-    expect(JSON.stringify(data)).not.toContain('+50660000000');
+    expect(JSON.stringify(data)).not.toContain('+50600000010');
     expect(JSON.stringify(data)).not.toContain('hola@');
     const idx = indexFacts(data);
-    expect(checkText('Escríbanos al +506 6000 0000', idx)).toBe('phone');
+    expect(checkText('Escríbanos al +506 0000 0010', idx)).toBe('phone');
     expect(checkText('Escríbanos a hola@tallerlosrobles.example', idx)).toBe('email');
   });
 });

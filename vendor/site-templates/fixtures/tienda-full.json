@@ -1,7 +1,7 @@
 {
   "version": 1, "template": "tienda", "languages": ["es", "en"],
   "business": { "name": "Barro Vivo", "description": "Cerámica hecha a mano en nuestro taller: tazas, platos y macetas. Hacemos piezas por encargo para regalos y empresas.", "domain": "barrovivo.example" },
-  "contact": { "whatsapp": "+50660000003" },
+  "contact": { "whatsapp": "+50600000003" },
   "social": [ { "network": "instagram", "url": "https://www.instagram.com/example" }, { "network": "facebook", "url": "https://www.facebook.com/example" } ],
   "items": [
     { "name": "Tazas", "text": "Esmaltadas a mano, cada una diferente.", "price": "₡9 500" },

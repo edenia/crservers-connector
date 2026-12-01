@@ -2,29 +2,6 @@
   "_doc": "Hero photo catalog. Each photo lives in shared/photos/<id>/ as hero.jpg, hero.webp, hero-800.jpg, hero-800.webp (1440x810 and 800x450) and og.jpg (1200x630). Templates list the ids they offer in template.json \"photos\" (first = default). keywords (accent-free, lower case) let the wizard and plain substitution pre-select one from the business description; the client confirms. Never a photo of an identifiable business, a recognisable person or a licence plate.",
   "photos": [
     {
-      "id": "river-crossing",
-      "kind": "nature",
-      "keywords": [
-        "rio",
-        "naturaleza",
-        "aventura",
-        "river",
-        "nature",
-        "adventure"
-      ],
-      "alt": {
-        "es": "Río entre la vegetación de Costa Rica",
-        "en": "River through the Costa Rican rainforest"
-      },
-      "credit": {
-        "es": "Foto de portada: costaricaphotos.com",
-        "en": "Cover photo: costaricaphotos.com"
-      },
-      "source": "costaricaphotos.com, \"River crossing\" (archive id 1009, images/obgrabber/2015-05/be261cff8a.jpeg)",
-      "licence": "Own archive. Reuse on client sites to be confirmed by Xavier.",
-      "status": "placeholder"
-    },
-    {
       "id": "plants-table",
       "kind": "neutral",
       "keywords": [

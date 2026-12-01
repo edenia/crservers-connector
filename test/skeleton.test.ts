@@ -17,12 +17,12 @@ beforeEach(() => {
 
 describe('matching placeholder files', () => {
   it('matches the placeholder page for any domain, and nothing edited', () => {
-    expect(matchesSkeleton('index.html', page('p2p-coffee.com'))).toBe(true);
+    expect(matchesSkeleton('index.html', page('cafe.example'))).toBe(true);
     expect(matchesSkeleton('index.html.orig.bak-20260723', page('a.b.example.co.cr'))).toBe(true);
     expect(matchesSkeleton('index.html.orig', fixture('index.html'))).toBe(true); // "::DOMAIN::" never filled in
-    expect(matchesSkeleton('index.html', Buffer.concat([page('p2p-coffee.com'), b('\n')]))).toBe(false);
-    expect(matchesSkeleton('index.html', b(page('p2p-coffee.com').toString('latin1').replace('Sitio en preparación', 'Mi sitio')))).toBe(false);
-    expect(matchesSkeleton('about.html', page('p2p-coffee.com'))).toBe(false);
+    expect(matchesSkeleton('index.html', Buffer.concat([page('cafe.example'), b('\n')]))).toBe(false);
+    expect(matchesSkeleton('index.html', b(page('cafe.example').toString('latin1').replace('Sitio en preparación', 'Mi sitio')))).toBe(false);
+    expect(matchesSkeleton('about.html', page('cafe.example'))).toBe(false);
     expect(matchesSkeleton('robots.txt', fixture('robots.txt'))).toBe(true);
     expect(matchesSkeleton('robots.txt', b('User-agent: *\nDisallow:\n'))).toBe(false);
     expect(matchesSkeleton('assets/robots.txt', fixture('robots.txt'))).toBe(false);
@@ -30,10 +30,10 @@ describe('matching placeholder files', () => {
 
   it('matches the page from before the 2026-10-28 skeleton update, also as its .bak copy', () => {
     const before = (domain: string) => Buffer.from(fixture('index-20261024.html').toString('latin1').split('::DOMAIN::').join(domain), 'latin1');
-    expect(matchesSkeleton('index.html', before('p2p-coffee.com'))).toBe(true);
+    expect(matchesSkeleton('index.html', before('cafe.example'))).toBe(true);
     expect(matchesSkeleton('index.html.bak-20261028-og', fixture('index-20261024.html'))).toBe(true);
-    expect(matchesSkeleton('index.html.bak-20261028-og', page('p2p-coffee.com'))).toBe(true);
-    expect(matchesSkeleton('index.html.bak-20261029', page('p2p-coffee.com'))).toBe(false);
+    expect(matchesSkeleton('index.html.bak-20261028-og', page('cafe.example'))).toBe(true);
+    expect(matchesSkeleton('index.html.bak-20261029', page('cafe.example'))).toBe(false);
   });
 });
 
@@ -95,7 +95,7 @@ describe('first publish on a fresh site', () => {
 
 describe('the current skeleton', () => {
   it('a new account gets nothing but placeholders: all of it goes with the first home page', async () => {
-    fs = new MemorySiteFs(fullSkeletonFiles('prosperacoffee.com'));
+    fs = new MemorySiteFs(fullSkeletonFiles('finca.example'));
     const skeleton = [...fs.files.keys()].filter((p) => p !== 'index.html').sort();
     const { pv } = await previewAndPublish((id) => core.writeFiles(id, SITE, fs, [{ path: 'index.html', content: b('<h1>Café</h1>') }]));
     expect(skeleton).toHaveLength(14);

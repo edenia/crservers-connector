@@ -1,17 +1,37 @@
 <p align="center">
-  <a href="https://crservers.com"><img src="docs/assets/crservers-logo.svg" alt="CR Servers" width="280"></a>
+  <a href="https://crservers.com/ai-connect">
+    <img src="docs/assets/crservers-logo.svg" alt="CR Servers" width="280">
+  </a>
 </p>
 
-# CR Servers · AI Connect
+<h1 align="center">CR Servers · AI Connect</h1>
 
-[![CI](https://github.com/edenia/crservers-connector/actions/workflows/ci.yml/badge.svg)](https://github.com/edenia/crservers-connector/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<p align="center">
+  <strong>Su sitio web, manejado por su asistente de IA.</strong><br>
+  Your website, managed by your AI assistant.
+</p>
 
-**Su sitio web, manejado por su asistente de IA.** Pídale a ChatGPT o Claude que actualice su sitio en CR Servers. Usted revisa una vista previa, confirma, y si algo no le gusta, lo deshace con una frase.
+<p align="center">
+  <a href="https://github.com/edenia/crservers-connector/actions/workflows/ci.yml"><img src="https://github.com/edenia/crservers-connector/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/edenia/crservers-connector/tags"><img src="https://img.shields.io/github/v/tag/edenia/crservers-connector?sort=semver&label=version" alt="Latest version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
+</p>
 
-*Your website, managed by your AI assistant. [English below.](#english)*
+<p align="center">
+  <a href="#español">Español</a> ·
+  <a href="#english">English</a> ·
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="https://crservers.com/support/hosting/ai-connect">Support guides</a> ·
+  <a href="https://crservers.com/es/soporte/hospedaje/ai-connect-chatgpt-claude">Guía en español</a>
+</p>
 
-> **Disponible** para todos los clientes con hospedaje compartido activo, incluido en su plan.
+---
+
+Pídale a ChatGPT o Claude que actualice su sitio en [CR Servers](https://crservers.com/es/ai-connect). Usted revisa una vista previa, confirma, y si algo no le gusta, lo deshace con una frase.
+
+Ask ChatGPT or Claude to update your site on [CR Servers](https://crservers.com/ai-connect). You review a preview, confirm, and undo with one sentence if you change your mind.
+
+> **Disponible** para todos los clientes con hospedaje compartido activo, incluido en su plan. · **Available** to every client with active shared hosting, included in the plan.
 
 ---
 
@@ -45,7 +65,7 @@ Usted puede quitarle el acceso al asistente cuando quiera.
 - **ChatGPT**: [CR Servers AI Connect en los plugins de ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6ad01a3cf5c881918f920a67bdfc7664).
 - **Claude**: [CR Servers AI Connect en el directorio de conectores de Claude](https://claude.ai/directory/crservers-ai-connect).
 
-Guía paso a paso: [Conectar ChatGPT o Claude](https://crservers.com/es/soporte/hospedaje/ai-connect-chatgpt-claude).
+Guía paso a paso: [Conectar ChatGPT o Claude](https://crservers.com/es/soporte/hospedaje/ai-connect-chatgpt-claude). Más sobre el servicio: [crservers.com/es/ai-connect](https://crservers.com/es/ai-connect).
 
 ### ¿Preguntas?
 
@@ -77,6 +97,15 @@ AI assistant ──MCP──▶ connector ──FTPS──▶ the client's web r
 - **Site guide.** `.htcrservers-guide.md` in the web root (never served) holds the site's conventions; every assistant gets it from `get_site_info` and `start_changeset`, and can update it through a draft when the owner asks it to remember a rule.
 
 More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### For clients
+
+You don't need this repository to use AI Connect. Start from the service page or the guides:
+
+- [AI Connect](https://crservers.com/ai-connect): what it is and who it is for.
+- [Connect ChatGPT or Claude](https://crservers.com/support/hosting/ai-connect-chatgpt-claude): step by step.
+- [Manage AI Connect in the client area](https://crservers.com/support/hosting/ai-connect-manage): connections, removing access, approvals.
+- It works with any [CR Servers web hosting](https://crservers.com/web-hosting) plan.
 
 ### Tools
 
@@ -112,7 +141,18 @@ pnpm dev
 
 The end-to-end tests sign in through the real OAuth flow (with a stubbed client area) and drive the tools with the official MCP client.
 
-Deployment notes: [docs/DEPLOY.md](docs/DEPLOY.md).
+### Documentation
+
+| Doc | What it covers |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | Sign-in, sites and connections, tokens, tools, publishing, limits, data retention and the security model |
+| [Deploying](docs/DEPLOY.md) | The container image, Kubernetes manifests, environments, configuration, releases, backups |
+| [Security policy](SECURITY.md) | How to report a vulnerability, and what is in scope |
+| [Docs index](docs/README.md) | Everything else, including the directory listings for ChatGPT and Claude |
+
+### Contributing
+
+Issues and pull requests are welcome. This repository is public: leave client names, client domains, account details and secrets out of code, tests, commits, pull requests and issues (use `example.com` and `.example` domains). Run `pnpm test` before opening a pull request.
 
 ### Security
 
@@ -120,4 +160,4 @@ Please report vulnerabilities privately through this repository's **Security** t
 
 ### License
 
-[MIT](LICENSE). Built and operated by CR Servers, a brand of Sistemas Edenia Internacional S.A., Costa Rica.
+[MIT](LICENSE). Built and operated by CR Servers, a brand of Sistemas Edenia Internacional S.A., Costa Rica. The CR Servers name and logo are trademarks of their owner and are not covered by that license.

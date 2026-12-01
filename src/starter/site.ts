@@ -271,11 +271,6 @@ export class StarterSiteService {
     return { kind: 'changed', state, live };
   }
 
-  /** The stored starter publish of a site (for `check`). */
-  async starterState(siteId: string): Promise<StarterState | null> {
-    return this.d.store.get(siteId);
-  }
-
   /** The newest release is the starter one, and every page file (and the guide) is exactly what it wrote. */
   private async unchangedSinceStarter(site: Site, fs: SiteFs, live: Set<string>, state: StarterState): Promise<boolean> {
     const latest = (await this.d.core.listReleases(site.id))[0];

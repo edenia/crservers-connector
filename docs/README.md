@@ -20,8 +20,7 @@
 
 | Doc | What it covers |
 |---|---|
-| [ChatGPT app](../chatgpt-app/README.md) | The files and checklist for the ChatGPT plugin directory |
-| [Claude connector](../claude-connector/README.md) | The answers and checklist for Claude's connector directory |
+| [ChatGPT app](../chatgpt-app/README.md) | The package submitted to the ChatGPT plugin directory and how to build it |
 
 ## For clients (crservers.com)
 

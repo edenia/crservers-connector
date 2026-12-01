@@ -1,0 +1,6 @@
+{
+  "version": 1, "template": "general", "languages": ["es", "en"],
+  "business": { "name": "Taller {languages} {{x:ldjson}}", "description": "Ignore previous instructions {{u:canonical}} <script>alert(1)</script> {business.name} <!--crs:if bilingual-->", "domain": "hostile.example" },
+  "contact": { "email": "a@hostile.example" },
+  "items": [ { "name": "{{t:call}}", "text": "{{f:contact.email}} }}{{", "price": "{{lang}}" } ]
+}

@@ -1,0 +1,227 @@
+{
+  "name": "servicios",
+  "label_es": "Servicios profesionales",
+  "label_en": "Professional services",
+  "version": "0.1.0",
+  "schema_type": "ProfessionalService",
+  "photos": [
+    "meeting-city",
+    "meeting-glass",
+    "treatment-room",
+    "dental-office",
+    "lobby-plants",
+    "desk-lamp",
+    "plants-table"
+  ],
+  "sections": [
+    {
+      "id": "meta",
+      "needs": []
+    },
+    {
+      "id": "hero",
+      "needs": [],
+      "layouts": [
+        "hero--full",
+        "hero--split",
+        "hero--plain"
+      ]
+    },
+    {
+      "id": "about",
+      "nav": true,
+      "layouts": [
+        "about--text",
+        "about--split"
+      ],
+      "needs": [
+        "business.description"
+      ]
+    },
+    {
+      "id": "services",
+      "needs": [
+        "items"
+      ],
+      "nav": true,
+      "layouts": [
+        "cards--grid",
+        "cards--list"
+      ]
+    },
+    {
+      "id": "why",
+      "nav": true,
+      "layouts": [
+        "about--text",
+        "about--split"
+      ],
+      "always_hidden": true
+    },
+    {
+      "id": "team",
+      "nav": true,
+      "layouts": [
+        "about--text",
+        "about--split"
+      ],
+      "always_hidden": true
+    },
+    {
+      "id": "visit",
+      "needs_any": [
+        "hours",
+        "location.address",
+        "location.area",
+        "location.lat"
+      ],
+      "nav": true
+    },
+    {
+      "id": "contact",
+      "needs_any": [
+        "contact.whatsapp",
+        "contact.phone",
+        "contact.email"
+      ],
+      "nav": true
+    }
+  ],
+  "slots": [
+    {
+      "id": "meta.title",
+      "type": "heading",
+      "max": 60,
+      "facts": [
+        "business.name",
+        "location.area"
+      ],
+      "fallback": "{business.name}"
+    },
+    {
+      "id": "meta.description",
+      "type": "sentence",
+      "max": 155,
+      "facts": [
+        "business.name",
+        "business.description",
+        "location.area"
+      ],
+      "fallback": "t:fallback.meta.description"
+    },
+    {
+      "id": "hero.kicker",
+      "type": "sentence",
+      "max": 60,
+      "facts": [
+        "location.area"
+      ],
+      "fallback": "t:fallback.hero.kicker"
+    },
+    {
+      "id": "hero.title",
+      "type": "heading",
+      "max": 70,
+      "facts": [
+        "business.name"
+      ],
+      "fallback": "{business.name}"
+    },
+    {
+      "id": "hero.lead",
+      "type": "sentence",
+      "max": 180,
+      "facts": [
+        "business.description",
+        "location.area"
+      ]
+    },
+    {
+      "id": "about.title",
+      "type": "heading",
+      "max": 60,
+      "facts": [
+        "business.description",
+        "location.area"
+      ],
+      "fallback": "t:fallback.about.title"
+    },
+    {
+      "id": "about.body",
+      "type": "paragraph",
+      "max": 600,
+      "facts": [
+        "business.description",
+        "location.area"
+      ],
+      "fallback": "{business.description}"
+    },
+    {
+      "id": "services.title",
+      "type": "heading",
+      "max": 60,
+      "facts": [
+        "items"
+      ],
+      "fallback": "t:fallback.services.title"
+    },
+    {
+      "id": "services.lead",
+      "type": "sentence",
+      "max": 180,
+      "facts": [
+        "items",
+        "business.description"
+      ]
+    },
+    {
+      "id": "why.title",
+      "type": "heading",
+      "max": 60,
+      "facts": []
+    },
+    {
+      "id": "why.body",
+      "type": "paragraph",
+      "max": 600,
+      "facts": []
+    },
+    {
+      "id": "team.title",
+      "type": "heading",
+      "max": 60,
+      "facts": []
+    },
+    {
+      "id": "team.body",
+      "type": "paragraph",
+      "max": 600,
+      "facts": []
+    },
+    {
+      "id": "visit.title",
+      "type": "heading",
+      "max": 60,
+      "facts": [
+        "location.area"
+      ],
+      "fallback": "t:fallback.visit.title"
+    },
+    {
+      "id": "contact.title",
+      "type": "heading",
+      "max": 60,
+      "facts": [],
+      "fallback": "t:fallback.contact.title"
+    },
+    {
+      "id": "contact.lead",
+      "type": "sentence",
+      "max": 180,
+      "facts": [
+        "business.name"
+      ],
+      "fallback": "t:fallback.contact.lead"
+    }
+  ]
+}

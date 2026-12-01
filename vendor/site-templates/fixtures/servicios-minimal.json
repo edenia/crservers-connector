@@ -1,0 +1,6 @@
+{
+  "version": 1, "template": "servicios", "languages": ["es"],
+  "business": { "name": "Mora y Solís Contadores", "description": "Contabilidad, declaraciones de impuestos y planillas para pequeñas empresas y profesionales independientes.", "domain": "morasolis.example" },
+  "contact": { "email": "info@morasolis.example", "phone": "+50600000013" },
+  "location": { "area": "Heredia" }
+}

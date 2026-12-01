@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+{{> head}}
+</head>
+<body class="{{x:body_class}}">
+{{> header}}
+<main id="main">
+  <section class="hero hero--full" id="top" data-crs-section="hero">
+    <picture class="hero__media">
+      <source type="image/webp" srcset="/images/hero-800.webp 800w, /images/hero.webp 1440w" sizes="100vw">
+      <img src="/images/hero.jpg" srcset="/images/hero-800.jpg 800w, /images/hero.jpg 1440w" sizes="100vw" width="1440" height="810" alt="{{x:hero_alt}}" fetchpriority="high">
+    </picture>
+    <div class="wrap">
+      <div class="hero__body">
+        <p class="hero__kicker" data-crs-slot="hero.kicker">{{s:hero.kicker}}</p>
+        <h1 data-crs-slot="hero.title">{{s:hero.title}}</h1>
+        <p class="hero__lead" data-crs-slot="hero.lead">{{s:hero.lead}}</p>
+        <div class="hero__actions">
+          <!--crs:if contact.whatsapp--><a class="btn btn--light" href="{{u:whatsapp}}">{{t:cta_whatsapp}}</a><!--crs:fi-->
+          <!--crs:if !contact.whatsapp--><!--crs:if any_contact--><a class="btn btn--light" href="#contact">{{t:cta_contact}}</a><!--crs:fi--><!--crs:fi-->
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section about about--text" id="about" data-crs-section="about"{{hidden:about}}>
+    <div class="wrap">
+      <div class="section__head">
+        <span class="eyebrow">{{t:about_eyebrow}}</span>
+        <h2 data-crs-slot="about.title">{{s:about.title}}</h2>
+      </div>
+      <p class="about__body" data-crs-slot="about.body">{{s:about.body}}</p>
+    </div>
+  </section>
+
+  <section class="section" id="products" data-crs-section="products"{{hidden:products}}>
+    <div class="wrap">
+      <div class="section__head">
+        <span class="eyebrow">{{t:products_eyebrow}}</span>
+        <h2 data-crs-slot="products.title">{{s:products.title}}</h2>
+        <p class="lead" data-crs-slot="products.lead">{{s:products.lead}}</p>
+      </div>
+      <ul class="cards cards--grid">
+        <!--crs:each items--><li class="card"{{i:sample}}>
+          <h3>{{i:name}}<!--crs:ifi price--> <span class="card__price">{{i:price}}</span><!--crs:fii--></h3>
+          <!--crs:ifi text--><p>{{i:text}}</p><!--crs:fii-->
+        </li><!--crs:end-->
+      </ul>
+    </div>
+  </section>
+
+  <section class="section about about--text" id="howto" data-crs-section="howto"{{hidden:howto}}>
+    <div class="wrap">
+      <div class="section__head">
+        <span class="eyebrow">{{t:howto_eyebrow}}</span>
+        <h2 data-crs-slot="howto.title">{{s:howto.title}}</h2>
+      </div>
+      <p class="about__body" data-crs-slot="howto.body">{{s:howto.body}}</p>
+    </div>
+  </section>
+
+  <section class="section" id="gallery" data-crs-section="gallery"{{hidden:gallery}}>
+    <div class="wrap">
+      <div class="section__head">
+        <h2 data-crs-slot="gallery.title">{{s:gallery.title}}</h2>
+      </div>
+      <div class="gallery">
+        <!-- Each photo: <img src="/images/photo-1.jpg" alt="what the photo shows" width="800" height="600" loading="lazy"> -->
+      </div>
+    </div>
+  </section>
+
+{{> visit}}
+{{> contact}}
+</main>
+{{> footer}}
+</body>
+</html>

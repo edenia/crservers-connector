@@ -27,6 +27,48 @@ const b64urlKey = z
   .string()
   .regex(/^[A-Za-z0-9_-]{43,}$/, 'must be base64url, at least 32 bytes');
 
+/**
+ * Starter-site settings come from a hand-made ConfigMap (docs/DEPLOY.md). They are parsed on their own: a typo there
+ * must never keep AI Connect from starting, so invalid values turn the AI draft off (plain substitution) and are
+ * logged by name.
+ */
+const starterSchema = z.object({
+  /**
+   * Starter sites (docs/ARCHITECTURE.md, "Starter sites"): the one AI first draft per Presencia Digital service.
+   * STARTER_AI_DRAFTS=off is the kill switch (no deploy needed: change the value and restart). With no key,
+   * drafts are off too and every site gets plain substitution.
+   */
+  STARTER_AI_DRAFTS: z.preprocess((v) => (typeof v === 'string' ? v.trim().toLowerCase() : v), z.enum(['on', 'off'])).default('on'),
+  STARTER_AI_PROVIDER: z.enum(['anthropic', 'openai']).default('anthropic'),
+  /** Model id at the provider. Empty = drafts off. */
+  STARTER_AI_MODEL: z.string().trim().default(''),
+  /** The provider's API key (Kubernetes secret, never in the repo or logs). Empty = drafts off. */
+  STARTER_AI_KEY: z.string().trim().default(''),
+  /** Provider prices for STARTER_AI_MODEL, USD per million tokens; used for the worst-case check before each call. 0 = drafts off. */
+  STARTER_AI_PRICE_INPUT_PER_MTOK: z.coerce.number().nonnegative().default(0),
+  STARTER_AI_PRICE_OUTPUT_PER_MTOK: z.coerce.number().nonnegative().default(0),
+  /** Maximum output tokens per language (thinking included, where the model thinks). */
+  STARTER_AI_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(500).max(32000).default(4000),
+  /** Hard cap per draft, both languages included: over it, no call. */
+  STARTER_AI_MAX_USD_PER_DRAFT: z.coerce.number().nonnegative().default(0),
+  /** Monthly limit (calendar month, UTC): alert at 80 %, drafts stop at 100 %. */
+  STARTER_AI_MONTHLY_USD: z.coerce.number().nonnegative().default(0),
+  STARTER_AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(20000),
+  /** Bundled templates (vendor/site-templates, pinned by scripts/vendor-templates.sh). */
+  STARTER_TEMPLATES_DIR: z.string().trim().default(''),
+});
+
+function loadStarter(env: NodeJS.ProcessEnv): z.infer<typeof starterSchema> {
+  const r = starterSchema.safeParse(env);
+  if (r.success) return r.data;
+  const fields = [...new Set(r.error.issues.map((i) => String(i.path[0])))];
+  console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_config_invalid', fields, effect: 'AI drafts off' }));
+  // Keep the valid values, fall back to defaults for the invalid ones, and turn drafts off.
+  const keep = Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith('STARTER_') && !fields.includes(k)));
+  const partial = starterSchema.safeParse(keep);
+  return { ...(partial.success ? partial.data : starterSchema.parse({})), STARTER_AI_DRAFTS: 'off' };
+}
+
 const schema = z.object({
   PORT: z.coerce.number().int().default(8080),
   /** Public origin of this service, e.g. https://connect.crservers.com. Also the OAuth issuer. */
@@ -49,12 +91,13 @@ const schema = z.object({
     .transform((s) => s.split(',').map((x) => x.trim()).filter(Boolean)),
 });
 
-export type Config = z.infer<typeof schema> & { redirectAllowlist: string[]; mcpUrl: string };
+export type Config = z.infer<typeof schema> & z.infer<typeof starterSchema> & { redirectAllowlist: string[]; mcpUrl: string };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const parsed = schema.parse(env);
   return {
     ...parsed,
+    ...loadStarter(env),
     redirectAllowlist: [...DEFAULT_REDIRECT_ALLOWLIST, ...parsed.EXTRA_REDIRECT_URIS],
     mcpUrl: `${parsed.PUBLIC_URL}/mcp`,
   };

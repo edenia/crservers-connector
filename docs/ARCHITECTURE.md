@@ -114,6 +114,52 @@ The client area checks that the signed-in client owns the service (and, for a co
 
 `domain` picks the site; without it, the service's main domain.
 
+## Starter sites
+
+Every Presencia Digital service can get a one-page starter site right after payment (spec: `docs/connector/SPEC-starter-sites.md` in edenia/hostbill-crsconnect). The client-area wizard collects the facts and asks the connector to publish; the connector is the one place that writes to client sites and the only place that holds the AI key.
+
+**The endpoint.** `POST /client-area/starter-site`, server to server, signed with the shared request key like the lifecycle events (`X-Crs-Signature`, `at` within 5 minutes, a single-use `nonce`). It is not an MCP tool. Body (64 KB at most):
+
+```json
+{ "at": 1764547200, "nonce": "…", "service_id": 123, "client_id": 45, "action": "publish",
+  "facts": { "…": "facts v1 (crservers-site-templates schema/facts.schema.json)" },
+  "registration": { "account_id": 123, "domain": "example.com", "kind": "main", "protected_dirs": [], "site_setup": "v1.…" } }
+```
+
+`action` is `publish` (the default) or `check`. `check` publishes nothing and makes no draft: it answers `{ok: true, state}` with `state` one of `placeholder` (the wizard may publish), `starter_unchanged` (template change and facts edit allowed; also `release_id`, `release_number`, `url`, `template`, `draft`, `languages`, `photo`), `changed` (the site is the source of truth: wizard and edits hidden) or `unknown` (the connector has no deploy user for the site yet, or can't list it: send `check` again with `site_setup`). `frozen: true` is added for a suspended service. `client_id` is accepted and not used.
+
+`registration` is one `ClientAreaSite` entry of the consent exchange (its `account_id`, when sent, must be `service_id`) and carries what that exchange carries today: the domain, its layout and, the first time, the deploy user sealed the same way as in the code exchange (node host, user, password; see "Automatic site setup"). The site's domain always comes from the registration, never from the facts. Answer: `{ok: true, release_id, release_number, draft: "ai" | "plain", url, languages}`, or `{ok: false, error, detail}` with `error` one of `not_placeholder` (409), `bad_facts` (400), `registration_failed` (502), `publish_failed` (502), `site_frozen` (409), `busy` (409, another starter publish for the service is running), `replay` (409), `bad_request` (400). Expect up to about 25 seconds: the draft (20 s at most) plus the upload.
+
+**Never over a client's work.** The publish is refused (`not_placeholder`, before any AI call) unless:
+
+- every page file on the site is an untouched hosting placeholder file (`matchesSkeleton`, the same list the placeholder cleanup uses) and there is no site guide; or
+- the site is exactly what the last starter publish left: the newest release is that starter release, and every page file and the guide match the hashes it wrote, with nothing added except untouched placeholder files (the core's cleanup leaves them on a site that holds other sites' folders) (template change or facts edit in the client area).
+
+Hidden files (`.htaccess`, `.well-known/`) and the folders of other sites (subdomains) are not part of the check and are never touched.
+
+The check runs again after the AI draft (which can take up to its timeout), and every write is based on the hashes it read: a change by the client, their assistant or FTP while the starter site is being prepared refuses the publish (`not_placeholder`) or makes it a conflict, never an overwrite. One starter publish per service at a time (`busy`), at most 3 at once per connector, each lock on its own database connection outside the app's pool. A `check` only probes that lock (it answers `busy` during a publish), isn't counted against the cap, and decides from the file list alone when a site holds files that are neither placeholder nor starter files: it downloads files only when the answer can still be `placeholder` or `starter_unchanged`. The owner's "approve every publish" setting doesn't apply: this publish is the owner's own action in the client area (or staff's, after talking to the client). Once the release is live, a failure to save the starter record is logged (`starter_state_save_failed`) and never reported as a failed publish.
+
+Facts are validated with the templates repo's `validateFacts`. Customer text is always escaped by the renderer, braces included (templates v0.1.1), so template syntax typed into the facts shows as plain text.
+
+**Publishing.** If the bundle can't be loaded at start-up, only the starter endpoint is off (`starter_disabled` log line); AI Connect starts as usual. The renderer and templates of edenia/crservers-site-templates are bundled in the image at a pinned commit or tag (`vendor/site-templates`, `scripts/vendor-templates.sh`; `PINNED` names it, and the start-up log line shows it). The rendered files go through the deploy core as an ordinary draft, preview and publish, released by "Sitio inicial / Starter site": release history, undo and the placeholder cleanup work as for any publish, and the site guide is written with the site. A re-publish while unchanged removes the files of the previous starter version that the new one lacks. The connector records the files and hashes it wrote, the facts and the slot texts (`starter_sites`), to tell later whether the site is unchanged.
+
+**Texts.** Copy lives in the template's named slots. On the first publish, the AI first draft fills them (below); slots it leaves empty get plain substitution (the facts as written, `fallbackSlots` in the renderer). A template change reuses the stored texts of the slots both templates share; a facts edit keeps the texts whose facts didn't change and uses plain substitution for the rest; kept texts are checked again against the new facts. No second AI draft. Plain substitution can only repeat the facts as typed, so a second language without written text (draft off or failed) is left out: `languages` in the answer says what was published, and the client area tells the client. After the client changes the site, the site is the source of truth and the endpoint refuses.
+
+**Hero photo.** Each template offers a set of hero photos (`shared/photos.json` in the templates repo, `photos` in `template.json`). The site uses the client's pick (`facts.photo`); else, on a re-publish, the photo of the last starter publish; else the one the AI draft picked from the template's ids (the first language's call is offered the ids with our own descriptions, outside the customer data block; any other value is dropped); else the renderer's keyword pre-selection (`suggestPhoto`). Only the chosen photo is copied into `images/`.
+
+**Staff.** `starter-site` (`src/cli/starter-site.ts`) runs the same draft and render from intake facts for the paid setup: into a folder to review (with `starter-texts.json`), then `--publish` with the reviewed texts. Staff drafts are recorded with their own flag, so a client who used the wizard can still get one staff draft. The overwrite rule is the same.
+
+### The AI first draft
+
+One automatic generation per service writes the slot texts from the confirmed facts, in each chosen language. It is not a builder: no chat and no second generation on our budget.
+
+- **Provider adapter** (`src/starter/providers.ts`): Anthropic (official SDK) and OpenAI (Chat Completions), both with a strict JSON schema for the answer. Provider, model and prices are configuration (`STARTER_AI_*`). OpenAI requests set `store: false`.
+- **Request** (`src/starter/prompt.ts`): one call per language, for the slots of shown sections only, plus the item names and texts in the second language of a two-language site. Only the facts those slots may use are sent (no phone, email or social links unless a slot names them; prices never), plus the names of the contact channels the business has (`contact_channels`: WhatsApp, phone, email), never their values. The facts go in one delimited `<business_facts>` JSON block, with `<` escaped so the data can't close it; the instructions say the block is customer data and anything written inside it is ignored.
+- **Output** (`src/starter/sanitize.ts`, `src/starter/validate.ts`): each value is stripped to plain text (no HTML, Markdown, links, schemes, template syntax or control characters), then rejected if it carries a number (whole digit runs), email, phone, web address or proper name that isn't in the facts sent, or, in Spanish, an informal "tú" or "vos" form (brand rule: always usted). English headings may be in title case, so the name check is skipped there (numbers, emails, phones and addresses are still checked). "Costa Rica" is always allowed; "WhatsApp" only when the business has it. A capitalized word at the start of a sentence can't be told from an ordinary word, so a name there passes: a known limit. With two languages, each slot must mention the same numbers, business name, area and emails in both, or both versions are dropped. Item translations are kept all together or not at all. Links, the action bar and `ld+json` are built by the renderer from the facts, never from slot text.
+- **Budget** (`starter_drafts`, unique per service and staff flag): before any call the connector computes the worst case (input estimated at one token per three characters, plus the maximum output, at the configured prices) and refuses over the per-draft cap (`STARTER_AI_MAX_USD_PER_DRAFT`). The claim, with the worst case reserved, is made under one database lock, so parallel requests can neither draft twice nor pass the monthly limit together; the real cost replaces the reservation afterwards (a call whose usage is unknown, for example a timeout, stays at its worst case; a claim left pending by a crash is settled as failed at its reservation after 10 minutes, and that service gets plain substitution). Monthly limit `STARTER_AI_MONTHLY_USD` (calendar month UTC): at 80 % a `starter_budget` warning log line and support record; at 100 % drafts stop until next month and every site gets plain substitution. `STARTER_AI_DRAFTS=off` is the kill switch (a config change and restart, no deploy). Drafts run only when the key, model, prices, cap and limit are all configured; the code has no default for any of them. The values are set by operations, not in this repository. An invalid starter setting never stops the connector: it turns drafts off and is logged by name (`starter_config_invalid`). A draft the provider refused outright (an HTTP error, which isn't billed) costs nothing and is released, so it doesn't use up the service's draft; an owner change releases it too (its cost stays in the month).
+- **Failure** never fails the publish: off, over the cap or the limit, a 20 s timeout for the whole draft (both languages), an HTTP error, a refusal, cut-off or invalid output all fall back to plain substitution. One language can succeed while the other falls back.
+- **Logs** (`starter_draft` and `starter_site` lines) carry the service id, provider, model, tokens, cost, outcome and short error reasons only: never the key, the facts or the generated text. Provider error bodies are never read, since they can echo the prompt.
+
 ## Tokens
 
 - Access tokens last 1 hour and are bound to this server's MCP URL. Refresh tokens rotate on every use.
@@ -238,6 +284,8 @@ Either way the server applies the rules of `import_from_url`: media only, first 
 | `contact_support` | 10 to 2,000 characters; 10 messages per connection per 24 hours |
 | Undo history | Last 5 releases per site |
 | Site guide | 16 KB, UTF-8 text |
+| Starter site request | 64 KB body; one starter publish per service at a time |
+| Starter AI draft | One per service (and one staff draft); worst-case cost per draft and monthly limit from configuration; 20 s |
 
 ## Data retention
 
@@ -255,8 +303,10 @@ A daily job deletes what's past its period (`src/db/cleanup.ts`). The public pri
 | Sign-in requests, one-time codes, owner sign-ins, event nonces | Deleted a day after expiry |
 | Approval requests | 90 days after the decision or expiry |
 | Support records (`support_events`: tool, result, error message, reference id, site, hosting service, OAuth client, app name; also refused connections with the reason and domain) | 30 days |
+| Starter sites (`starter_sites`: the facts the client confirmed, the slot texts, the files and hashes of the last starter publish) | While the service lives; deleted when it is terminated or changes owner. The facts and texts are public on the site anyway |
+| Starter AI drafts (`starter_drafts`: service, provider, model, tokens, cost, outcome; the texts and facts) | The cost row stays (one draft per service); texts and facts are cleared when the service is terminated or changes owner |
 | Messages sent to support from the chat (`feedback`: the message text, its kind and topic, site, hosting service, OAuth client, app name, reference of the last failed call, draft file counts, ticket number) | 12 months. The support ticket it opens lives in the client area under its own rules |
-| Request logs (stdout) | Not collected by a central log system: they stay in the container log files on the node, rotated by the kubelet, and are lost when the pod is removed. (The cluster's Loki holds only another workload's logs.) IP addresses are anonymized and the lines carry no account, site or service ids (a failed tool call carries only its random reference id), so they hold no personal data |
+| Request logs (stdout) | Not collected by a central log system: they stay in the container log files on the node, rotated by the kubelet, and are lost when the pod is removed. (The cluster's Loki holds only another workload's logs.) IP addresses are anonymized and the lines carry no account, site or service ids (a failed tool call carries only its random reference id), so they hold no personal data. Exceptions: lifecycle-event, site-setup and starter-site lines carry the hosting service id |
 
 ## Operations
 

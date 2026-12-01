@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "template": "general",
+  "languages": [
+    "es",
+    "en"
+  ],
+  "business": {
+    "name": "Taller Los Robles",
+    "description": "Reparamos y restauramos muebles de madera en Santa Ana desde hace años. Trabajamos por encargo y retiramos a domicilio en la zona oeste.",
+    "domain": "tallerlosrobles.example"
+  },
+  "photo": "workshop-bench",
+  "contact": {
+    "whatsapp": "+50600000010",
+    "phone": "+50600000011",
+    "email": "hola@tallerlosrobles.example"
+  },
+  "location": {
+    "address": "200 m sur de la iglesia",
+    "area": "Santa Ana",
+    "lat": 9.9326,
+    "lon": -84.1826
+  },
+  "hours": [
+    {
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri"
+      ],
+      "open": "08:00",
+      "close": "17:00"
+    },
+    {
+      "days": [
+        "sat"
+      ],
+      "open": "08:00",
+      "close": "12:00"
+    }
+  ],
+  "social": [
+    {
+      "network": "instagram",
+      "url": "https://www.instagram.com/example"
+    }
+  ],
+  "items": [
+    {
+      "name": "Restauración",
+      "text": "Lijado, reparación y barniz de muebles antiguos."
+    },
+    {
+      "name": "Muebles a la medida",
+      "text": "Diseñamos con usted la pieza que necesita.",
+      "price": "Cotización gratis"
+    },
+    {
+      "name": "Retiro a domicilio",
+      "text": "Recogemos y entregamos en la zona oeste."
+    }
+  ]
+}

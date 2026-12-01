@@ -1,0 +1,112 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { migrate } from '../src/db/migrate.js';
+import { SupportLog } from '../src/db/support.js';
+import { PgDraftLedger } from '../src/starter/budget.js';
+import { PgStarterStore, pgServiceLock, StarterError } from '../src/starter/site.js';
+import type { Facts } from '../src/starter/templates.js';
+
+const DB = process.env.TEST_DATABASE_URL ?? 'postgres://postgres:devonly@127.0.0.1:54329/connector';
+const schema = `t_${randomBytes(6).toString('hex')}`;
+let pool: pg.Pool;
+
+beforeAll(async () => {
+  const admin = new pg.Pool({ connectionString: DB });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await admin.end();
+  pool = new pg.Pool({ connectionString: DB, options: `-c search_path=${schema}` });
+  await migrate(pool);
+});
+afterAll(async () => {
+  await pool.query(`DROP SCHEMA ${schema} CASCADE`);
+  await pool.end();
+});
+
+const facts = { version: 1, template: 'general', languages: ['es'], business: { name: 'Soda La Ceiba' } } as Facts;
+const claim = (l: PgDraftLedger, serviceId: number, reservedUsd = 0.1, staff = false, monthlyLimitUsd = 20) => l.claim({ serviceId, staff, provider: 'anthropic', model: 'm', reservedUsd, monthlyLimitUsd });
+
+describe('starter_drafts (Postgres)', () => {
+  it('one claim per service and staff flag, even in parallel; real cost replaces the reservation', async () => {
+    const l = new PgDraftLedger(pool);
+    const out = await Promise.all([1, 2, 3].map(() => claim(l, 100)));
+    expect(out.filter((c) => c.ok)).toHaveLength(1);
+    expect(out.filter((c) => !c.ok && c.reason === 'used')).toHaveLength(2);
+    expect((await claim(l, 100, 0.1, true)).ok).toBe(true);
+    const id = (out.find((c) => c.ok) as { id: string }).id;
+    expect(await l.monthSpend()).toBeCloseTo(0.2, 6);
+    await l.finish(id, { outcome: 'ai', costUsd: 0.03, inputTokens: 1000, outputTokens: 1300, slots: { es: { 'hero.title': 'Hola' } }, facts });
+    expect(await l.monthSpend()).toBeCloseTo(0.13, 6);
+    expect(await l.get(100, false)).toEqual({ outcome: 'ai', slots: { es: { 'hero.title': 'Hola' } }, facts });
+  });
+
+  it('settles a claim left pending by a crash as failed at its reservation', async () => {
+    const l = new PgDraftLedger(pool);
+    const c = await claim(l, 150, 0.2);
+    expect(c.ok).toBe(true);
+    await pool.query(`UPDATE starter_drafts SET created_at = now() - interval '1 hour' WHERE service_id = 150`);
+    await claim(l, 151);
+    expect((await pool.query('SELECT outcome, cost_usd::float AS c FROM starter_drafts WHERE service_id = 150')).rows[0]).toEqual({ outcome: 'failed', c: 0.2 });
+  });
+
+  it('refuses a claim that would pass the monthly limit, under the lock', async () => {
+    const l = new PgDraftLedger(pool);
+    const spent = await l.monthSpend();
+    const out = await Promise.all([201, 202, 203].map((s) => claim(l, s, 1, false, spent + 2)));
+    expect(out.filter((c) => c.ok)).toHaveLength(2);
+    expect(out.find((c) => !c.ok)).toMatchObject({ ok: false, reason: 'monthly_limit' });
+  });
+});
+
+describe('starter_sites (Postgres)', () => {
+  it('stores, replaces and forgets a service\'s starter state', async () => {
+    const site = randomUUID();
+    await pool.query(`INSERT INTO sites (id, service_id, domain, ftp_host, ftp_user, ftp_password_enc) VALUES ($1, 300, 'a.example', 'h', 'u', 'x')`, [site]);
+    const s = new PgStarterStore(pool);
+    const state = { siteId: site, serviceId: 300, template: 'general', facts, given: {}, files: { 'index.html': 'abc' }, releaseId: randomUUID(), releaseNumber: 1 };
+    await s.put(state);
+    await s.put({ ...state, releaseNumber: 2 });
+    expect(await s.get(site)).toEqual({ ...state, releaseNumber: 2 });
+    const l = new PgDraftLedger(pool);
+    const c = await claim(l, 300);
+    if (c.ok) await l.finish(c.id, { outcome: 'ai', costUsd: 0.01, inputTokens: 1, outputTokens: 1, slots: { es: { a: 'b' } }, facts });
+    await s.forgetService(300);
+    expect(await s.get(site)).toBeNull();
+    // Released: a new owner can get a draft; the cost still counts toward the month.
+    expect(await l.get(300, false)).toBeNull();
+    expect((await claim(l, 300)).ok).toBe(true);
+  });
+
+  it('one starter publish per service at a time', async () => {
+    const lock = pgServiceLock(DB, pool);
+    let release!: () => void;
+    const held = lock(400, () => new Promise<void>((ok) => (release = ok)));
+    await new Promise((ok) => setTimeout(ok, 50));
+    expect(await lock.isHeld(400)).toBe(true);
+    expect(await lock.isHeld(401)).toBe(false);
+    await expect(lock(400, async () => 1)).rejects.toBeInstanceOf(StarterError);
+    expect(await lock(401, async () => 2)).toBe(2);
+    release();
+    await held;
+    expect(await lock.isHeld(400)).toBe(false);
+    expect(await lock(400, async () => 3)).toBe(3);
+  });
+
+  it('caps concurrent starter publishes', async () => {
+    const lock = pgServiceLock(DB, pool, 2);
+    const gates: (() => void)[] = [];
+    const running = [500, 501].map((id) => lock(id, () => new Promise<void>((ok) => gates.push(ok))));
+    await new Promise((ok) => setTimeout(ok, 100));
+    await expect(lock(502, async () => 1)).rejects.toMatchObject({ code: 'busy' });
+    expect(await lock.isHeld(502)).toBe(false); // checks are not counted against the cap
+    gates.forEach((g) => g());
+    await Promise.all(running);
+    expect(await lock(502, async () => 2)).toBe(2);
+  });
+
+  it('accepts the new support record kinds', async () => {
+    new SupportLog(pool).record({ kind: 'starter_budget', ok: true, error: 'warn: 16.00 of 20.00 USD this month' });
+    await new Promise((ok) => setTimeout(ok, 100));
+    expect((await pool.query(`SELECT count(*)::int AS n FROM support_events WHERE kind = 'starter_budget'`)).rows[0].n).toBe(1);
+  });
+});

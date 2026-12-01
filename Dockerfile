@@ -14,6 +14,8 @@ WORKDIR /app
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# Starter-site renderer and templates, pinned (scripts/vendor-templates.sh, vendor/site-templates/PINNED).
+COPY vendor/site-templates ./vendor/site-templates
 USER node
 EXPOSE 8080
 CMD ["node", "dist/index.js"]

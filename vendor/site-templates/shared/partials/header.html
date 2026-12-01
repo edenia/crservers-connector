@@ -1,0 +1,13 @@
+<a class="skip" href="#main">{{t:skip}}</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="{{u:home}}">{{f:business.name}}</a>
+    <!--crs:if has_nav--><button class="menu-toggle" type="button" aria-expanded="false" aria-controls="nav" aria-label="{{t:menu}}">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <nav class="nav" id="nav" aria-label="{{t:menu}}">
+      {{x:nav}}
+      <!--crs:if bilingual--><a class="lang-switch" href="{{u:alt}}" hreflang="{{x:alt_lang_code}}" lang="{{x:alt_lang_code}}">{{x:alt_lang_label}}</a><!--crs:fi-->
+    </nav><!--crs:fi-->
+  </div>
+</header>

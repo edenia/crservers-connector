@@ -28,7 +28,7 @@ function stub(status: number, body: unknown) {
 }
 
 const anthropicMessage = (over: Record<string, unknown> = {}) => ({
-  id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5',
+  id: 'msg_1', type: 'message', role: 'assistant', model: 'test-model',
   content: [{ type: 'text', text: '{"hero__title":"Sus muebles, como nuevos"}' }],
   stop_reason: 'end_turn', stop_sequence: null,
   usage: { input_tokens: 1200, output_tokens: 340, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
@@ -38,13 +38,13 @@ const anthropicMessage = (over: Record<string, unknown> = {}) => ({
 describe('Anthropic adapter', () => {
   it('sends a structured-output request and reads the answer and usage', async () => {
     const { f, seen } = stub(200, anthropicMessage());
-    const p = new AnthropicDraftProvider('test-key', 'claude-opus-5-5', { fetch: f, baseURL: 'https://anthropic.test' });
+    const p = new AnthropicDraftProvider('test-key', 'test-model', { fetch: f, baseURL: 'https://anthropic.test' });
     const res = await p.call(req, 4000, signal());
     expect(res).toEqual({ json: { hero__title: 'Sus muebles, como nuevos' }, inputTokens: 1200, outputTokens: 340 });
     expect(seen[0]!.url).toBe('https://anthropic.test/v1/messages');
     expect(seen[0]!.headers.get('authorization')).toBe('Bearer test-key'); // SDK 1.x sends the API key as a bearer token
     const b = seen[0]!.body;
-    expect(b).toMatchObject({ model: 'claude-opus-5-5', max_tokens: 4000, system: 'SYSTEM TEXT', messages: [{ role: 'user', content: 'USER TEXT' }], output_config: { effort: 'low', format: { type: 'json_schema', schema: req.schema } } });
+    expect(b).toMatchObject({ model: 'test-model', max_tokens: 4000, system: 'SYSTEM TEXT', messages: [{ role: 'user', content: 'USER TEXT' }], output_config: { effort: 'low', format: { type: 'json_schema', schema: req.schema } } });
     expect(b).not.toHaveProperty('temperature');
     expect(b).not.toHaveProperty('thinking');
   });

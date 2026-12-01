@@ -53,7 +53,7 @@ describe('bundled templates (v0.1.4)', () => {
     const fs = new MemorySiteFs(fullSkeletonFiles(domain));
     const core = new DeployCore({ drafts: new MemoryDraftStore(), releases: new MemoryReleaseStore(), blobs: new MemoryBlobStore() });
     const ledger = new MemoryDraftLedger();
-    const drafter = new StarterDrafter({ renderer: r, ledger, provider: new NameProvider(facts), settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 1, monthlyUsd: 20, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
+    const drafter = new StarterDrafter({ renderer: r, ledger, provider: new NameProvider(facts), settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 0.5, monthlyUsd: 10, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
     const svc = new StarterSiteService({ renderer: r, core, drafter, ledger, store: new MemoryStarterStore(), lock: memoryServiceLock() });
     const site = { id: `site-${file}`, serviceId: 1, domain, kind: 'main' as const, status: 'active' as const, approveEveryPublish: false, protectedDirs: [], layoutCheckedAt: null };
 

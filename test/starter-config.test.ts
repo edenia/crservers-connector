@@ -8,9 +8,14 @@ const BASE = {
 afterEach(() => vi.restoreAllMocks());
 
 describe('starter settings', () => {
-  it('defaults: drafts on, $1 per draft, $20 a month', () => {
+  it('has no budget defaults: drafts stay off until key, model, prices, cap and limit are all configured', async () => {
+    const { draftsOffReason } = await import('../src/starter/setup.js');
     const c = loadConfig(BASE);
-    expect(c).toMatchObject({ STARTER_AI_DRAFTS: 'on', STARTER_AI_MAX_USD_PER_DRAFT: 1, STARTER_AI_MONTHLY_USD: 20 });
+    expect(c).toMatchObject({ STARTER_AI_DRAFTS: 'on', STARTER_AI_MODEL: '', STARTER_AI_MAX_USD_PER_DRAFT: 0, STARTER_AI_MONTHLY_USD: 0 });
+    expect(draftsOffReason(c)).toMatch(/^not configured: STARTER_AI_KEY, STARTER_AI_MODEL/);
+    const full = loadConfig({ ...BASE, STARTER_AI_KEY: 'k', STARTER_AI_MODEL: 'm', STARTER_AI_PRICE_INPUT_PER_MTOK: '2', STARTER_AI_PRICE_OUTPUT_PER_MTOK: '10', STARTER_AI_MAX_USD_PER_DRAFT: '0.5', STARTER_AI_MONTHLY_USD: '10' });
+    expect(draftsOffReason(full)).toBeNull();
+    expect(draftsOffReason({ ...full, STARTER_AI_DRAFTS: 'off' })).toBe('switched off');
   });
 
   it('accepts the kill switch in any case', () => {
@@ -21,7 +26,7 @@ describe('starter settings', () => {
     const lines: string[] = [];
     vi.spyOn(console, 'error').mockImplementation((l: unknown) => void lines.push(String(l)));
     const c = loadConfig({ ...BASE, STARTER_AI_MONTHLY_USD: 'twenty', STARTER_AI_MODEL: 'some-model', STARTER_AI_PROVIDER: 'openai' });
-    expect(c).toMatchObject({ STARTER_AI_DRAFTS: 'off', STARTER_AI_MONTHLY_USD: 20, STARTER_AI_MODEL: 'some-model', STARTER_AI_PROVIDER: 'openai' });
+    expect(c).toMatchObject({ STARTER_AI_DRAFTS: 'off', STARTER_AI_MONTHLY_USD: 0, STARTER_AI_MODEL: 'some-model', STARTER_AI_PROVIDER: 'openai' });
     expect(JSON.parse(lines[0]!)).toMatchObject({ event: 'starter_config_invalid', fields: ['STARTER_AI_MONTHLY_USD'] });
   });
 });

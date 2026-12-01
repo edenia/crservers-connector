@@ -59,7 +59,7 @@ beforeEach(() => {
   ledger = new MemoryDraftLedger();
   store = new MemoryStarterStore();
   audit = [];
-  const drafter = new StarterDrafter({ renderer: r, ledger, provider, settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 1, monthlyUsd: 20, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
+  const drafter = new StarterDrafter({ renderer: r, ledger, provider, settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 0.5, monthlyUsd: 10, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
   svc = new StarterSiteService({ renderer: r, core, drafter, ledger, store, lock: memoryServiceLock(), audit: { add: async (siteId, _c, action, detail) => void audit.push({ siteId, action, ...(detail ? { detail } : {}) }) } });
 });
 
@@ -136,7 +136,7 @@ describe('overwrite guard and bookkeeping', () => {
       if (slow.calls === 0) fs.put('index.html', '<h1>Subido por FTP</h1>'); // the client uploads during the draft
       return orig(req);
     };
-    const drafter = new StarterDrafter({ renderer: r, ledger, provider: slow, settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 1, monthlyUsd: 20, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
+    const drafter = new StarterDrafter({ renderer: r, ledger, provider: slow, settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 0.5, monthlyUsd: 10, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
     const s2 = new StarterSiteService({ renderer: r, core, drafter, ledger, store, lock: memoryServiceLock() });
     await expect(s2.publish({ site, fs, facts: facts() })).rejects.toMatchObject({ code: 'not_placeholder' });
     expect(fs.text('index.html')).toBe('<h1>Subido por FTP</h1>');
@@ -152,7 +152,7 @@ describe('overwrite guard and bookkeeping', () => {
       await gate;
       return orig(req);
     };
-    const drafter = new StarterDrafter({ renderer: r, ledger, provider: slow, settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 1, monthlyUsd: 20, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
+    const drafter = new StarterDrafter({ renderer: r, ledger, provider: slow, settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 0.5, monthlyUsd: 10, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
     const s2 = new StarterSiteService({ renderer: r, core, drafter, ledger, store, lock: memoryServiceLock() });
     const pub = s2.publish({ site, fs, facts: facts() });
     await new Promise((ok) => setTimeout(ok, 20));

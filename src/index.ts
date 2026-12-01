@@ -17,7 +17,7 @@ import { ApprovalService } from './approvals/approvals.js';
 import { UploadService } from './upload/upload.js';
 import { FeedbackService, scheduleFeedbackRetry } from './feedback/feedback.js';
 import { SiteRepo } from './sites.js';
-import { createStarter } from './starter/setup.js';
+import { createStarter, draftsOffReason } from './starter/setup.js';
 import { PgStarterStore } from './starter/site.js';
 
 const cfg = loadConfig();
@@ -63,7 +63,7 @@ const starter = await createStarter({ cfg, pool, core, support, audit }).catch((
   console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_disabled', error: e.message.slice(0, 200) }));
   return null;
 });
-if (starter) console.log(`starter sites: templates ${starter.renderer.pinned} (${starter.renderer.available().join(', ')}); AI drafts ${cfg.STARTER_AI_DRAFTS === 'on' && cfg.STARTER_AI_KEY ? `on (${cfg.STARTER_AI_PROVIDER} ${cfg.STARTER_AI_MODEL})` : 'off'}`);
+if (starter) console.log(`starter sites: templates ${starter.renderer.pinned} (${starter.renderer.available().join(', ')}); AI drafts ${draftsOffReason(cfg) === null ? `on (${cfg.STARTER_AI_PROVIDER} ${cfg.STARTER_AI_MODEL})` : `off (${draftsOffReason(cfg)})`}`);
 const starterStore = new PgStarterStore(pool);
 const app = createApp({
   provider, issuer: cfg.PUBLIC_URL, mcpUrl: cfg.mcpUrl, mcp, preview, approvals, uploads, clientApi, openaiAppsChallenge: cfg.OPENAI_APPS_CHALLENGE,

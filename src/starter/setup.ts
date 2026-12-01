@@ -8,9 +8,23 @@ import { makeProvider } from './providers.js';
 import { PgStarterStore, pgServiceLock, StarterSiteService, type StarterDeps } from './site.js';
 import { DEFAULT_TEMPLATES_DIR, loadRenderer, type Renderer } from './templates.js';
 
+/** Why drafts are off from configuration alone, or null when everything they need is set. No budget values live in the code. */
+export function draftsOffReason(cfg: Config): string | null {
+  if (cfg.STARTER_AI_DRAFTS !== 'on') return 'switched off';
+  const missing = [
+    !cfg.STARTER_AI_KEY && 'STARTER_AI_KEY',
+    !cfg.STARTER_AI_MODEL && 'STARTER_AI_MODEL',
+    !(cfg.STARTER_AI_PRICE_INPUT_PER_MTOK > 0) && 'STARTER_AI_PRICE_INPUT_PER_MTOK',
+    !(cfg.STARTER_AI_PRICE_OUTPUT_PER_MTOK > 0) && 'STARTER_AI_PRICE_OUTPUT_PER_MTOK',
+    !(cfg.STARTER_AI_MAX_USD_PER_DRAFT > 0) && 'STARTER_AI_MAX_USD_PER_DRAFT',
+    !(cfg.STARTER_AI_MONTHLY_USD > 0) && 'STARTER_AI_MONTHLY_USD',
+  ].filter(Boolean);
+  return missing.length ? `not configured: ${missing.join(', ')}` : null;
+}
+
 export function draftSettings(cfg: Config): DraftSettings {
   return {
-    enabled: cfg.STARTER_AI_DRAFTS === 'on',
+    enabled: draftsOffReason(cfg) === null,
     maxOutputTokens: cfg.STARTER_AI_MAX_OUTPUT_TOKENS,
     maxUsdPerDraft: cfg.STARTER_AI_MAX_USD_PER_DRAFT,
     monthlyUsd: cfg.STARTER_AI_MONTHLY_USD,

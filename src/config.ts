@@ -40,18 +40,19 @@ const starterSchema = z.object({
    */
   STARTER_AI_DRAFTS: z.preprocess((v) => (typeof v === 'string' ? v.trim().toLowerCase() : v), z.enum(['on', 'off'])).default('on'),
   STARTER_AI_PROVIDER: z.enum(['anthropic', 'openai']).default('anthropic'),
-  STARTER_AI_MODEL: z.string().trim().min(1).default('claude-opus-5-5'),
+  /** Model id at the provider. Empty = drafts off. */
+  STARTER_AI_MODEL: z.string().trim().default(''),
   /** The provider's API key (Kubernetes secret, never in the repo or logs). Empty = drafts off. */
   STARTER_AI_KEY: z.string().trim().default(''),
-  /** Provider prices for STARTER_AI_MODEL, USD per million tokens; used for the worst-case check before each call. */
-  STARTER_AI_PRICE_INPUT_PER_MTOK: z.coerce.number().positive().default(4),
-  STARTER_AI_PRICE_OUTPUT_PER_MTOK: z.coerce.number().positive().default(20),
+  /** Provider prices for STARTER_AI_MODEL, USD per million tokens; used for the worst-case check before each call. 0 = drafts off. */
+  STARTER_AI_PRICE_INPUT_PER_MTOK: z.coerce.number().nonnegative().default(0),
+  STARTER_AI_PRICE_OUTPUT_PER_MTOK: z.coerce.number().nonnegative().default(0),
   /** Maximum output tokens per language (thinking included, where the model thinks). */
   STARTER_AI_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(500).max(32000).default(4000),
   /** Hard cap per draft, both languages included: over it, no call. */
-  STARTER_AI_MAX_USD_PER_DRAFT: z.coerce.number().positive().default(1),
+  STARTER_AI_MAX_USD_PER_DRAFT: z.coerce.number().nonnegative().default(0),
   /** Monthly limit (calendar month, UTC): alert at 80 %, drafts stop at 100 %. */
-  STARTER_AI_MONTHLY_USD: z.coerce.number().nonnegative().default(20),
+  STARTER_AI_MONTHLY_USD: z.coerce.number().nonnegative().default(0),
   STARTER_AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(20000),
   /** Bundled templates (vendor/site-templates, pinned by scripts/vendor-templates.sh). */
   STARTER_TEMPLATES_DIR: z.string().trim().default(''),

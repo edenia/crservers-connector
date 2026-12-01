@@ -11,7 +11,7 @@ const order = (id: string) => structuredClone(orders.find((o) => o.id === id)!);
 const reviewed = JSON.parse(readFileSync(new URL('../vendor/site-templates/fixtures/general-full.slots.json', import.meta.url), 'utf8'));
 const fullFacts = JSON.parse(readFileSync(new URL('../vendor/site-templates/fixtures/general-full.json', import.meta.url), 'utf8')) as Facts;
 
-const SETTINGS: DraftSettings = { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 1, monthlyUsd: 20, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 };
+const SETTINGS: DraftSettings = { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 0.5, monthlyUsd: 10, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 };
 const SECRET = 'fake-provider-key-for-the-log-test';
 
 /** Answers each language with `answer(req)`; records requests. */
@@ -194,7 +194,7 @@ describe('budget, limits and failures', () => {
     expect(ledger.rows.size).toBe(0);
   });
 
-  it('the worst case of a two-language draft is well under 1 USD with the default settings', () => {
+  it('the worst case of a two-language draft stays under the test cap', () => {
     const t = tpl();
     const reqs = fullFacts.languages.map((l) => buildRequest(r, t, fullFacts, l, shownSlots(r, t, fullFacts)));
     const w = worstCaseUsd(reqs, SETTINGS);
@@ -297,7 +297,7 @@ describe('logs', () => {
     const fetchFail: typeof fetch = async () => new Response(JSON.stringify({ error: { message: `echo: ${hostile.facts.business.description} ${SECRET}` } }), { status: 400 });
     const providers: DraftProvider[] = [
       new FakeProvider(reviewedAnswer),
-      new AnthropicDraftProvider(SECRET, 'claude-opus-5-5', { fetch: fetchFail }),
+      new AnthropicDraftProvider(SECRET, 'test-model', { fetch: fetchFail }),
       new OpenAIDraftProvider(SECRET, 'gpt-test', { fetch: fetchFail }),
       new FakeProvider(() => {
         throw new Error(`boom ${hostile.facts.business.description}`);

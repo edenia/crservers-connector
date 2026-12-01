@@ -7,8 +7,8 @@
  * Keys come from the password manager at run time and only through the environment, never as arguments:
  *   STARTER_COMPARE_ANTHROPIC_KEY="$(<password manager command>)" \
  *   STARTER_COMPARE_OPENAI_KEY="$(<password manager command>)" \
- *   pnpm starter:compare --anthropic-model claude-opus-5-5 --openai-model <model> \
- *     --anthropic-prices 4,20 --openai-prices <in>,<out> [--out ./compare-out] [--only s01,s14]
+ *   pnpm starter:compare --anthropic-model <model> --anthropic-prices <in>,<out> \
+ *     --openai-model <model> --openai-prices <in>,<out> [--out ./compare-out] [--only s01,s14]
  * A provider without its key is skipped. Prices are USD per million tokens (input,output) for the cost column.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -22,9 +22,9 @@ import { loadRenderer, type Facts } from '../starter/templates.js';
 
 const { values } = parseArgs({
   options: {
-    'anthropic-model': { type: 'string', default: 'claude-opus-5-5' },
+    'anthropic-model': { type: 'string' },
     'openai-model': { type: 'string' },
-    'anthropic-prices': { type: 'string', default: '4,20' },
+    'anthropic-prices': { type: 'string' },
     'openai-prices': { type: 'string' },
     orders: { type: 'string', default: 'test/fixtures/starter/orders.json' },
     out: { type: 'string', default: 'compare-out' },
@@ -41,6 +41,7 @@ const prices = (s: string | undefined) => {
 const runs: { label: string; provider: DraftProvider; p: { i: number; o: number } }[] = [];
 const aKey = process.env.STARTER_COMPARE_ANTHROPIC_KEY ?? '';
 const oKey = process.env.STARTER_COMPARE_OPENAI_KEY ?? '';
+if (aKey && !values['anthropic-model']) throw new Error('--anthropic-model is required with STARTER_COMPARE_ANTHROPIC_KEY');
 if (aKey) runs.push({ label: `anthropic ${values['anthropic-model']}`, provider: new AnthropicDraftProvider(aKey, values['anthropic-model']!), p: prices(values['anthropic-prices']) });
 if (oKey) {
   if (!values['openai-model']) throw new Error('--openai-model is required with STARTER_COMPARE_OPENAI_KEY');
@@ -66,7 +67,7 @@ for (const o of orders) {
     const ledger = new MemoryDraftLedger();
     const d = new StarterDrafter({
       renderer: r, ledger, provider: run.provider,
-      settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 1, monthlyUsd: 1000, timeoutMs: 20000, priceInPerMTok: run.p.i, priceOutPerMTok: run.p.o },
+      settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 100, monthlyUsd: 100_000, timeoutMs: 20000, priceInPerMTok: run.p.i, priceOutPerMTok: run.p.o },
     });
     const t0 = Date.now();
     const res = await d.draft({ serviceId: o.service_id, staff: false, tpl, facts });

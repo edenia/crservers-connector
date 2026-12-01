@@ -17,6 +17,8 @@ import { ApprovalService } from './approvals/approvals.js';
 import { UploadService } from './upload/upload.js';
 import { FeedbackService, scheduleFeedbackRetry } from './feedback/feedback.js';
 import { SiteRepo } from './sites.js';
+import { createStarter } from './starter/setup.js';
+import { PgStarterStore } from './starter/site.js';
 
 const cfg = loadConfig();
 const pool = new pg.Pool({ connectionString: cfg.DATABASE_URL, max: 10 });
@@ -56,7 +58,14 @@ const feedback = new FeedbackService(pool, clientArea);
 const stopFeedbackRetry = scheduleFeedbackRetry(feedback);
 const mcp = { core, sites, preview, approvals, uploads, audit, openFs, appName, layout, support, feedback };
 
-const app = createApp({ provider, issuer: cfg.PUBLIC_URL, mcpUrl: cfg.mcpUrl, mcp, preview, approvals, uploads, clientApi, openaiAppsChallenge: cfg.OPENAI_APPS_CHALLENGE, events: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY) } });
+const starter = await createStarter({ cfg, pool, core, support, audit });
+console.log(`starter sites: templates ${starter.renderer.pinned} (${starter.renderer.available().join(', ')}); AI drafts ${cfg.STARTER_AI_DRAFTS === 'on' && cfg.STARTER_AI_KEY ? `on (${cfg.STARTER_AI_PROVIDER} ${cfg.STARTER_AI_MODEL})` : 'off'}`);
+const starterStore = new PgStarterStore(pool);
+const app = createApp({
+  provider, issuer: cfg.PUBLIC_URL, mcpUrl: cfg.mcpUrl, mcp, preview, approvals, uploads, clientApi, openaiAppsChallenge: cfg.OPENAI_APPS_CHALLENGE,
+  events: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), forgetStarter: (id) => starterStore.forgetService(id) },
+  starter: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), renderer: starter.renderer, service: starter.service, openFs, support },
+});
 const server = app.listen(cfg.PORT, () => console.log(`crservers-connector listening on :${cfg.PORT} (${cfg.PUBLIC_URL})`));
 
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {

@@ -1,0 +1,44 @@
+{
+  "es": {
+    "meta.title": "Taller Los Robles · Restauración de muebles en Santa Ana",
+    "meta.description": "Reparamos y restauramos muebles de madera en Santa Ana. Muebles a la medida y retiro a domicilio en la zona oeste.",
+    "hero.kicker": "Santa Ana, Costa Rica",
+    "hero.title": "Sus muebles de madera, como nuevos",
+    "hero.lead": "Reparamos y restauramos muebles de madera por encargo, con retiro a domicilio en la zona oeste.",
+    "about.title": "Un taller de madera en Santa Ana",
+    "about.body": "En Taller Los Robles reparamos y restauramos muebles de madera desde hace años. Trabajamos por encargo y, si lo necesita, retiramos y entregamos sus piezas a domicilio en la zona oeste.",
+    "offer.title": "Lo que hacemos",
+    "offer.lead": "Restauración, piezas a la medida y retiro a domicilio.",
+    "visit.title": "Visite el taller",
+    "contact.title": "Cuéntenos qué necesita",
+    "contact.lead": "Escríbanos por WhatsApp con una foto del mueble y le respondemos con una cotización."
+  },
+  "en": {
+    "meta.title": "Taller Los Robles · Furniture restoration in Santa Ana",
+    "meta.description": "We repair and restore wooden furniture in Santa Ana, Costa Rica. Made-to-measure pieces and pick-up in the western area.",
+    "hero.kicker": "Santa Ana, Costa Rica",
+    "hero.title": "Your wooden furniture, like new",
+    "hero.lead": "We repair and restore wooden furniture to order, with pick-up and delivery in the western area.",
+    "about.title": "A woodworking shop in Santa Ana",
+    "about.body": "At Taller Los Robles we have repaired and restored wooden furniture for years. We work to order and can pick up and deliver your pieces in the western area.",
+    "offer.title": "What we do",
+    "offer.lead": "Restoration, made-to-measure pieces and pick-up service.",
+    "visit.title": "Visit the shop",
+    "contact.title": "Tell us what you need",
+    "contact.lead": "Send us a photo of the piece on WhatsApp and we'll reply with a quote.",
+    "items": [
+      {
+        "name": "Restoration",
+        "text": "Sanding, repair and varnish for antique furniture."
+      },
+      {
+        "name": "Made-to-measure furniture",
+        "text": "We design the piece you need with you."
+      },
+      {
+        "name": "Pick-up service",
+        "text": "We pick up and deliver in the western area."
+      }
+    ]
+  }
+}

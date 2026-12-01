@@ -9,6 +9,7 @@ import type { ApprovalService } from './approvals/approvals.js';
 import type { UploadService } from './upload/upload.js';
 import { clientAreaEvents } from './auth/events.js';
 import { clientAreaApi, type ClientApiDeps } from './auth/clientapi.js';
+import { STARTER_BODY_LIMIT, starterSiteEndpoint, type StarterEndpointDeps } from './starter/endpoint.js';
 import type { SiteRepo } from './sites.js';
 import type { Pool } from 'pg';
 import { ICON_PNG } from './ui/icon.js';
@@ -42,7 +43,9 @@ export interface AppDeps {
   /** Data for the client area's AI Connect page (signed with REQ_KEY). */
   clientApi?: ClientApiDeps;
   /** Lifecycle events from the client area (signed with REQ_KEY). */
-  events?: { pool: Pool; sites: SiteRepo; reqKey: Buffer };
+  events?: { pool: Pool; sites: SiteRepo; reqKey: Buffer; forgetStarter?: (serviceId: number) => Promise<void> };
+  /** Starter sites for Presencia Digital, published on the client area's request (signed with REQ_KEY). */
+  starter?: StarterEndpointDeps;
 }
 
 /**
@@ -125,6 +128,13 @@ export function createApp(d: AppDeps): Express {
     const handler = clientAreaEvents({ ...d.events, provider: d.provider });
     app.post('/client-area/events', express.raw({ type: 'application/json', limit: '4kb' }), (req, res, next) => {
       handler(req, res).catch(next);
+    });
+  }
+
+  if (d.starter) {
+    const starter = starterSiteEndpoint(d.starter);
+    app.post('/client-area/starter-site', express.raw({ type: 'application/json', limit: STARTER_BODY_LIMIT }), (req, res, next) => {
+      starter(req, res).catch(next);
     });
   }
 

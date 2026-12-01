@@ -59,6 +59,8 @@ Escríbanos desde [crservers.com](https://crservers.com). Le atiende nuestro equ
 
 > **Status: generally available** to every CR Servers shared hosting client. Listed as a [ChatGPT plugin](https://chatgpt.com/plugins/plugin_asdk_app_6ad01a3cf5c881918f920a67bdfc7664) and in [Claude's connector directory](https://claude.ai/directory/crservers-ai-connect).
 
+> **Starter sites for Presencia Digital: built, not live.** The client area's wizard will publish a one-page starter site through this service, with one AI-written first draft per service ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#starter-sites)).
+
 ### How it works
 
 ```

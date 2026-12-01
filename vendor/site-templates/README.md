@@ -1,0 +1,58 @@
+# CR Servers starter-site templates
+
+One-page templates that Presencia Digital clients get as their first website, and the renderer that turns a template plus the client's confirmed facts into the site's files. Spec: `docs/connector/SPEC-starter-sites.md` in edenia/hostbill-crsconnect.
+
+**Status:** building. `general` is ready for the look sign-off; `restaurante`, `servicios`, `tienda` and `turismo` follow the same structure.
+
+## Layout
+
+```
+schema/facts.schema.json   The facts format (wizard, intake, connector, later Eden IA)
+lib/facts.mjs              validateFacts(), fact(): the same rules, no dependencies
+lib/render.mjs             renderSite(template, facts, slots) → Map<path, Buffer>; no dependencies
+shared/assets/             site.css (design settings at the top), site.js
+shared/partials/           head, header, phone action bar, hours and location, contact, footer
+shared/strings.{es,en}.json
+shared/guide.es.md         Site guide, shared part (written for the assistant, in Spanish, usted)
+templates/<name>/          template.json, page.html, strings.{es,en}.json, guide.es.md, images/, LICENSES.md
+fixtures/                  Sample facts (fictional businesses) and sample AI slot texts
+scripts/check.mjs          npm run check: every template and fixture
+scripts/preview.mjs        npm run preview: renders fixtures to dist/ and serves them
+```
+
+## Contracts
+
+### Facts
+
+`schema/facts.schema.json`, version 1. Everything in it is public once published, and customer-typed: data, never instructions. `languages[0]` is served at `/`, `languages[1]` (if any) in `/<lang>/`.
+
+### Template manifest (`template.json`)
+
+- `sections[]`: `id`, and when it shows: `needs` (all of these facts), `needs_any` (one of them), `always_hidden`. `nav: true` puts it in the header menu. `layouts` lists the CSS classes that switch its look.
+- `slots[]`: the only text the AI draft writes. `id` (`<section>.<name>`), `type` (`heading`, `sentence`, `paragraph`), `max` characters, `facts` it may use, and `fallback` for plain substitution (`{fact.path}` pattern, or `t:<string key>`).
+
+The AI draft is asked only for slots of shown sections, as JSON `{ "<slot id>": "plain text" }` per language. With two languages it may also return `items: [{name, text}]` per language, in the same order as the facts (prices always come from the facts). The renderer escapes everything and clips to `max`; the connector's validator rejects invented numbers, emails, phones, URLs and names before that.
+
+### Rendering rules
+
+- A section without its facts is published with `hidden`; its empty slots hold sample text marked `data-crs-sample` for the assistant to replace. Sample text never appears in a shown section.
+- Links (WhatsApp, call, Waze, Google Maps, email, social) and the `ld+json` block are built from facts, never from slot text.
+- The output always includes `index.html` (and `<lang>/index.html`), `404.html`, `robots.txt`, `sitemap.xml` (when the domain is known), `llms.txt`, `.htcrservers-guide.md`, `assets/` and `images/`.
+
+### Connector endpoint (to build in crservers-connector)
+
+`POST /client-area/starter-site`, same API key and IP lock as `/client-area/events`.
+
+Request: `{ "service_id": 123, "facts": { …facts v1… }, "registration": { …same fields as the consent exchange… } }`
+
+- Refuses with `409 not_placeholder` unless every file on the site matches the placeholder list, or the site is unchanged since its starter release.
+- Runs the AI draft once per service (`starter_drafts`), falls back to plain substitution, renders with this repo's renderer at a pinned tag, publishes release "Sitio inicial / Starter site".
+- Response: `{ "ok": true, "release_id": "…", "draft": "ai" | "plain", "url": "https://<domain>/" }`, or `{ "ok": false, "error": "not_placeholder" | "bad_facts" | "registration_failed" | "publish_failed", "detail": "…" }`.
+
+## Photos
+
+Every photo is listed in its template's `LICENSES.md`. costaricaphotos.com photos are used only where reuse on client sites is confirmed.
+
+## Releases
+
+Tag `vX.Y.Z` after `npm run check` passes. The connector pins a tag. A new template version never changes a published site.

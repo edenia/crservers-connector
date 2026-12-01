@@ -1,0 +1,1 @@
+{ "version": 1, "template": "general", "languages": ["es"], "business": { "name": "Café La Esquina", "domain": "cafelaesquina.example" } }

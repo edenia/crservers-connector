@@ -1,0 +1,183 @@
+import { readFileSync } from 'node:fs';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { DeployCore } from '../src/deploy/core.js';
+import { MemorySiteFs } from '../src/deploy/sitefs.js';
+import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../src/deploy/stores.js';
+import type { Site } from '../src/sites.js';
+import { MemoryDraftLedger } from '../src/starter/budget.js';
+import { StarterDrafter } from '../src/starter/draft.js';
+import type { DraftRequest } from '../src/starter/prompt.js';
+import type { DraftProvider } from '../src/starter/providers.js';
+import { checkFacts, MemoryStarterStore, memoryServiceLock, STARTER_RELEASE_BY, StarterError, StarterSiteService } from '../src/starter/site.js';
+import { loadRenderer, type Facts, type Renderer } from '../src/starter/templates.js';
+import { fullSkeletonFiles } from './fixtures/skeleton.js';
+
+const DOMAIN = 'tallerlosrobles.example';
+const reviewed = JSON.parse(readFileSync(new URL('../vendor/site-templates/fixtures/general-full.slots.json', import.meta.url), 'utf8'));
+const baseFacts = JSON.parse(readFileSync(new URL('../vendor/site-templates/fixtures/general-full.json', import.meta.url), 'utf8')) as Facts;
+
+class Fake implements DraftProvider {
+  readonly name = 'openai' as const;
+  readonly model = 'fake';
+  calls = 0;
+  async call(req: DraftRequest) {
+    this.calls++;
+    const src = structuredClone(reviewed[req.lang]);
+    const json: Record<string, unknown> = {};
+    for (const [k, s] of req.keys) json[k] = src[s.id] ?? '';
+    if (req.wantItems) json.items = src.items;
+    return { json, inputTokens: 1000, outputTokens: 500 };
+  }
+}
+
+let r: Renderer;
+beforeAll(async () => {
+  r = await loadRenderer();
+});
+
+let fs: MemorySiteFs;
+let core: DeployCore;
+let provider: Fake;
+let ledger: MemoryDraftLedger;
+let store: MemoryStarterStore;
+let svc: StarterSiteService;
+let audit: { siteId: string; action: string; detail?: Record<string, unknown> }[];
+const site: Site = { id: 'site-1', serviceId: 15, domain: DOMAIN, kind: 'main', status: 'active', approveEveryPublish: false, protectedDirs: [], layoutCheckedAt: null };
+const facts = (patch: (f: Facts) => void = () => undefined) => {
+  const f = structuredClone(baseFacts);
+  patch(f);
+  return checkFacts(r, f, DOMAIN);
+};
+
+beforeEach(() => {
+  fs = new MemorySiteFs(fullSkeletonFiles(DOMAIN));
+  core = new DeployCore({ drafts: new MemoryDraftStore(), releases: new MemoryReleaseStore(), blobs: new MemoryBlobStore() });
+  provider = new Fake();
+  ledger = new MemoryDraftLedger();
+  store = new MemoryStarterStore();
+  audit = [];
+  const drafter = new StarterDrafter({ renderer: r, ledger, provider, settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 1, monthlyUsd: 20, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
+  svc = new StarterSiteService({ renderer: r, core, drafter, ledger, store, lock: memoryServiceLock(), audit: { add: async (siteId, _c, action, detail) => void audit.push({ siteId, action, ...(detail ? { detail } : {}) }) } });
+});
+
+const livePaths = () => [...fs.files.keys()].sort();
+
+describe('first publish', () => {
+  it('replaces the placeholder with the starter site as one release, and records it', async () => {
+    const res = await svc.publish({ site, fs, facts: facts() });
+    expect(res).toMatchObject({ draft: 'ai', mode: 'first', releaseNumber: 1, url: `https://${DOMAIN}/` });
+    expect(livePaths()).toContain('en/index.html');
+    expect(livePaths()).toContain('.htcrservers-guide.md');
+    // The placeholder files are gone (core cleanup), nothing else of the skeleton is left.
+    expect(livePaths().filter((p) => p.startsWith('crservers-welcome-assets/') || p.startsWith('index.html.'))).toEqual([]);
+    const rel = (await core.listReleases(site.id))[0]!;
+    expect(rel.byApp).toBe(STARTER_RELEASE_BY);
+    expect(fs.text('index.html')).toContain(reviewed.es['hero.title']);
+    expect(store.rows.get(site.id)!.releaseId).toBe(res.releaseId);
+    expect(audit).toEqual([{ siteId: site.id, action: 'starter_site', detail: expect.objectContaining({ release: 1, draft: 'ai', mode: 'first' }) }]);
+  });
+
+  it('works on an empty site too, and undo brings the empty site back', async () => {
+    fs = new MemorySiteFs({});
+    await svc.publish({ site, fs, facts: facts() });
+    await core.revert(site.id, fs, 1, 'owner');
+    expect(livePaths()).toEqual([]);
+  });
+
+  it('refuses a site with anything beyond the placeholder files, before spending the draft', async () => {
+    fs.put('menu.html', '<h1>Mi menú</h1>');
+    await expect(svc.publish({ site, fs, facts: facts() })).rejects.toMatchObject({ code: 'not_placeholder' });
+    expect(provider.calls).toBe(0);
+    expect(fs.text('menu.html')).toBe('<h1>Mi menú</h1>');
+  });
+
+  it('refuses an edited placeholder page and a site that already has a site guide', async () => {
+    fs.put('index.html', fs.text('index.html')!.replace('</body>', '<p>hola</p></body>'));
+    await expect(svc.publish({ site, fs, facts: facts() })).rejects.toBeInstanceOf(StarterError);
+    fs = new MemorySiteFs({ ...fullSkeletonFiles(DOMAIN), '.htcrservers-guide.md': 'Reglas del sitio' });
+    await expect(svc.publish({ site, fs, facts: facts() })).rejects.toMatchObject({ code: 'not_placeholder' });
+  });
+
+  it('ignores hidden files and other sites\' folders in the check, and leaves them alone', async () => {
+    fs.put('.htaccess', 'Options -Indexes');
+    fs.put('blog/index.html', '<h1>blog</h1>');
+    await svc.publish({ site: { ...site, protectedDirs: ['blog'] }, fs, facts: facts() });
+    expect(fs.text('.htaccess')).toBe('Options -Indexes');
+    expect(fs.text('blog/index.html')).toBe('<h1>blog</h1>');
+  });
+
+  it('refuses a frozen site', async () => {
+    await expect(svc.publish({ site: { ...site, status: 'frozen' }, fs, facts: facts() })).rejects.toMatchObject({ code: 'site_frozen' });
+  });
+});
+
+describe('while unchanged since the starter release', () => {
+  it('a facts edit re-publishes with the stored texts, plain text only for the slots of changed facts, and no new draft', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    expect(provider.calls).toBe(2);
+    const res = await svc.publish({ site, fs, facts: facts((f) => (f.location!.area = 'Escazú')) });
+    expect(res).toMatchObject({ mode: 'update', releaseNumber: 2, draft: 'ai' });
+    expect(provider.calls).toBe(2);
+    const html = fs.text('index.html')!;
+    expect(html).toContain(reviewed.es['hero.title']); // hero.title uses business.name only
+    expect(html).not.toContain(reviewed.es['hero.kicker']); // uses location.area: plain substitution now
+    expect(html).toContain('Escazú, Costa Rica');
+  });
+
+  it('a template or language change removes files the new version no longer has', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    expect(livePaths()).toContain('en/index.html');
+    await svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) });
+    expect(livePaths()).not.toContain('en/index.html');
+    // Undo of the change brings the English page back.
+    await core.revert(site.id, fs, 2, 'owner');
+    expect(livePaths()).toContain('en/index.html');
+  });
+
+  it('refuses once the client changed the site (any page file, or another release)', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    fs.put('index.html', fs.text('index.html')!.replace('</h1>', ' (editado)</h1>'));
+    await expect(svc.publish({ site, fs, facts: facts() })).rejects.toMatchObject({ code: 'not_placeholder' });
+  });
+
+  it('refuses a new file added outside the connector', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    fs.put('images/mi-foto.jpg', 'jpg');
+    await expect(svc.publish({ site, fs, facts: facts() })).rejects.toMatchObject({ code: 'not_placeholder' });
+  });
+
+  it('after the client undoes the starter release (placeholder again), the wizard works again with the stored texts', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    await core.revert(site.id, fs, 1, 'owner');
+    const res = await svc.publish({ site, fs, facts: facts() });
+    expect(res).toMatchObject({ mode: 'first', draft: 'ai', draftOutcome: 'used' });
+    expect(provider.calls).toBe(2);
+  });
+});
+
+describe('facts', () => {
+  it('takes the domain from the registration and refuses another one', () => {
+    const f = structuredClone(baseFacts);
+    delete f.business.domain;
+    expect(checkFacts(r, f, 'Example.CR').business.domain).toBe('example.cr');
+    expect(() => checkFacts(r, baseFacts, 'otro.example')).toThrow(/not the site/);
+  });
+
+  it('refuses invalid facts, templates not in the bundle yet, and template syntax in customer text', () => {
+    expect(() => checkFacts(r, { ...baseFacts, version: 2 }, DOMAIN)).toThrow(StarterError);
+    const restaurante = { ...structuredClone(baseFacts), template: 'restaurante' };
+    if (!r.available().includes('restaurante')) expect(() => checkFacts(r, restaurante, DOMAIN)).toThrow(/not available/);
+    const evil = structuredClone(baseFacts);
+    evil.items![0]!.text = 'Oferta {{x:ldjson}}';
+    expect(() => checkFacts(r, evil, DOMAIN)).toThrow(/\{\{/);
+  });
+});
+
+describe('staff texts', () => {
+  it('publishes reviewed texts as plain text, without a new draft', async () => {
+    const res = await svc.publish({ site, fs, facts: facts(), staff: true, given: { es: { 'hero.title': '<b>Muebles</b> {{x:ldjson}} con historia' } } });
+    expect(res.draftOutcome).toBe('staff_texts');
+    expect(provider.calls).toBe(0);
+    expect(fs.text('index.html')).toContain('Muebles x:ldjson con historia');
+  });
+});

@@ -12,8 +12,9 @@ import { verifyEvent } from './sitesetup.js';
  * - unsuspend: resumed;
  * - terminate: paused for good and every connection revoked;
  * - revoke: the service changed owner; its sites are taken out of every connection.
+ * terminate and revoke also drop the stored starter-site facts and draft texts (src/starter/site.ts).
  */
-export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pick<ConnectorOAuthProvider, 'revokeSite'>; reqKey: Buffer }) {
+export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pick<ConnectorOAuthProvider, 'revokeSite'>; reqKey: Buffer; forgetStarter?: (serviceId: number) => Promise<void> }) {
   return async (req: Request, res: Response): Promise<void> => {
     const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     const ev = verifyEvent(d.reqKey, body, req.get('x-crs-signature') ?? '');
@@ -27,6 +28,8 @@ export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pic
     if (ev.event === 'suspend' || ev.event === 'terminate') await d.sites.setStatus(ev.serviceId, 'frozen');
     if (ev.event === 'unsuspend') await d.sites.setStatus(ev.serviceId, 'active');
     if (ev.event === 'terminate' || ev.event === 'revoke') for (const site of sites) revoked += await d.provider.revokeSite(site.id);
+    // Starter-site facts and draft texts are kept only while the service lives (or stays with its owner).
+    if ((ev.event === 'terminate' || ev.event === 'revoke') && d.forgetStarter) await d.forgetStarter(ev.serviceId);
     console.log(JSON.stringify({ t: new Date().toISOString(), event: `client_area_${ev.event}`, service_id: ev.serviceId, sites: sites.length, revoked }));
     res.json({ ok: true });
   };

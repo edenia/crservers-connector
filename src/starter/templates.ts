@@ -16,6 +16,8 @@ export interface Facts {
   template: string;
   languages: Lang[];
   business: { name: string; description?: string; domain?: string };
+  /** Hero photo id from the template's set (shared/photos.json); the template's first when absent. */
+  photo?: string;
   contact?: { whatsapp?: string; phone?: string; email?: string };
   location?: { address?: string; area?: string; lat?: number; lon?: number };
   hours?: { days: string[]; open: string; close: string }[];
@@ -40,9 +42,18 @@ export interface SectionSpec {
   nav?: boolean;
 }
 
+export interface PhotoSpec {
+  id: string;
+  kind?: string;
+  keywords?: string[];
+  alt?: Partial<Record<Lang, string>>;
+}
+
 export interface Template {
   name: string;
-  manifest: { name: string; version: string; sections: SectionSpec[]; slots: SlotSpec[]; schema_type: string };
+  manifest: { name: string; version: string; sections: SectionSpec[]; slots: SlotSpec[]; schema_type: string; photos: string[] };
+  /** The hero photos this template offers, first = default. */
+  photos: PhotoSpec[];
   strings: Record<Lang, Record<string, string>>;
 }
 
@@ -61,6 +72,7 @@ interface RenderLib {
   loadTemplate(name: string, root: string): Template;
   sectionShown(section: SectionSpec, facts: Facts): boolean;
   fallbackSlots(tpl: Template, facts: Facts, lang: Lang): Record<string, string>;
+  suggestPhoto(tpl: Template, facts: Facts): string;
   renderSite(name: string, facts: Facts, given: unknown, opts: { year?: number; root: string }): Map<string, Buffer>;
 }
 
@@ -75,6 +87,8 @@ export interface Renderer {
   loadTemplate(name: string): Template;
   sectionShown: RenderLib['sectionShown'];
   fallbackSlots: RenderLib['fallbackSlots'];
+  /** Keyword pre-selection of a hero photo id from the business name and description. */
+  suggestPhoto: RenderLib['suggestPhoto'];
   renderSite(facts: Facts, given: GivenSlots, year?: number): Map<string, Buffer>;
 }
 
@@ -98,6 +112,7 @@ export async function loadRenderer(root = DEFAULT_TEMPLATES_DIR): Promise<Render
     },
     sectionShown: render.sectionShown,
     fallbackSlots: render.fallbackSlots,
+    suggestPhoto: render.suggestPhoto,
     renderSite: (f, given, year) => render.renderSite(f.template, f, given, { root, ...(year ? { year } : {}) }),
   };
 }

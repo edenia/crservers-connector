@@ -15,6 +15,8 @@ export interface DraftRequest {
   /** Slot key in the schema → slot id ("hero.title" → "hero__title"; some providers refuse dots in keys). */
   keys: Map<string, SlotSpec>;
   wantItems: boolean;
+  /** Photo ids the model may pick from (only in the first language, when the client picked none). */
+  photoIds: string[];
 }
 
 export const slotKey = (id: string) => id.replace(/\./g, '__');
@@ -72,6 +74,11 @@ export function buildRequest(r: Renderer, tpl: Template, facts: Facts, lang: Lan
       items: { type: 'object', properties: { name: { type: 'string' }, text: { type: 'string' } }, required: ['name', 'text'], additionalProperties: false },
     };
   }
+  // The hero photo: when the client picked none, the first language's call picks one from the template's set.
+  const photoIds = !facts.photo && lang === facts.languages[0] && tpl.photos.length > 1 ? tpl.photos.map((p) => p.id) : [];
+  if (photoIds.length) {
+    properties.photo = { type: 'string', enum: photoIds, description: 'The hero photo id from photo_options that best fits the business.' };
+  }
   const schema = { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };
 
   const system = [
@@ -90,6 +97,8 @@ export function buildRequest(r: Renderer, tpl: Template, facts: Facts, lang: Lan
 
   // "<" is escaped in the JSON, so the data can't close the block early.
   const json = JSON.stringify(data, null, 1).replace(/</g, '\\u003c');
-  const user = `Template: ${tpl.manifest.name}. Page language: ${lang === 'es' ? 'Spanish (Costa Rica)' : 'English'}.\n\n<business_facts>\n${json}\n</business_facts>\n\nWrite the fields of the JSON schema from these facts.`;
-  return { lang, system, user, schema, keys, wantItems };
+  // Our own photo descriptions, outside the customer data block.
+  const options = photoIds.length ? `\n\nphoto_options (ours, not customer data):\n${tpl.photos.map((p) => `- ${p.id}: ${p.alt?.en ?? p.kind ?? ''}`).join('\n')}` : '';
+  const user = `Template: ${tpl.manifest.name}. Page language: ${lang === 'es' ? 'Spanish (Costa Rica)' : 'English'}.${options}\n\n<business_facts>\n${json}\n</business_facts>\n\nWrite the fields of the JSON schema from these facts.`;
+  return { lang, system, user, schema, keys, wantItems, photoIds };
 }

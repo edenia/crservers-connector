@@ -86,6 +86,18 @@ describe('the request', () => {
     expect(req.system).not.toContain('evil.example');
   });
 
+  it('offers the template\'s photos (ours, outside the data block) only in the first language and only when none was picked', () => {
+    const tpl = r.loadTemplate('general');
+    const { photo: _picked, ...noPhoto } = fullFacts;
+    const slots = shownSlots(r, tpl, noPhoto);
+    const es = buildRequest(r, tpl, noPhoto, 'es', slots);
+    expect(es.photoIds).toEqual(tpl.photos.map((p) => p.id));
+    expect((es.schema as { properties: Record<string, { enum?: string[] }> }).properties.photo!.enum).toEqual(es.photoIds);
+    expect(es.user.indexOf('photo_options')).toBeLessThan(es.user.indexOf('<business_facts>'));
+    expect(buildRequest(r, tpl, noPhoto, 'en', slots).photoIds).toEqual([]);
+    expect(buildRequest(r, tpl, { ...noPhoto, photo: tpl.photos[1]!.id }, 'es', slots).photoIds).toEqual([]);
+  });
+
   it('builds strict schemas with keys free of dots', () => {
     const tpl = r.loadTemplate('general');
     const req = buildRequest(r, tpl, fullFacts, 'en', shownSlots(r, tpl, fullFacts));

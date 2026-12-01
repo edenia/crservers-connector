@@ -15,15 +15,18 @@ import { fullSkeletonFiles } from './fixtures/skeleton.js';
 const DOMAIN = 'tallerlosrobles.example';
 const reviewed = JSON.parse(readFileSync(new URL('../vendor/site-templates/fixtures/general-full.slots.json', import.meta.url), 'utf8'));
 const baseFacts = JSON.parse(readFileSync(new URL('../vendor/site-templates/fixtures/general-full.json', import.meta.url), 'utf8')) as Facts;
+delete baseFacts.photo; // tests pick (or don't pick) the hero photo themselves
 
 class Fake implements DraftProvider {
   readonly name = 'openai' as const;
   readonly model = 'fake';
   calls = 0;
+  photo: string | undefined;
   async call(req: DraftRequest) {
     this.calls++;
     const src = structuredClone(reviewed[req.lang]);
     const json: Record<string, unknown> = {};
+    if (req.photoIds.length && this.photo) json.photo = this.photo;
     for (const [k, s] of req.keys) json[k] = src[s.id] ?? '';
     if (req.wantItems) json.items = src.items;
     return { json, inputTokens: 1000, outputTokens: 500 };
@@ -177,6 +180,31 @@ describe('while unchanged since the starter release', () => {
     const res = await svc.publish({ site, fs, facts: facts() });
     expect(res).toMatchObject({ mode: 'first', draft: 'ai', draftOutcome: 'used' });
     expect(provider.calls).toBe(2);
+  });
+});
+
+describe('hero photo', () => {
+  it('keeps the client\'s pick, else takes the draft\'s pick when it is one of the template\'s photos', async () => {
+    const ids = r.loadTemplate('general').photos.map((p) => p.id);
+    await svc.publish({ site, fs, facts: facts((f) => (f.photo = ids[2])) });
+    expect(store.rows.get(site.id)!.facts.photo).toBe(ids[2]);
+  });
+
+  it('uses the photo the draft picked, drops one the template does not offer', async () => {
+    const ids = r.loadTemplate('general').photos.map((p) => p.id);
+    provider.photo = ids[3];
+    await svc.publish({ site, fs, facts: facts() });
+    expect(store.rows.get(site.id)!.facts.photo).toBe(ids[3]);
+    // A facts edit keeps it.
+    await svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) });
+    expect(store.rows.get(site.id)!.facts.photo).toBe(ids[3]);
+  });
+
+  it('falls back to the keyword pre-selection when the draft picks nothing valid', async () => {
+    provider.photo = 'not-a-photo';
+    await svc.publish({ site, fs, facts: facts() });
+    const f = store.rows.get(site.id)!.facts;
+    expect(f.photo).toBe(r.suggestPhoto(r.loadTemplate('general'), f));
   });
 });
 

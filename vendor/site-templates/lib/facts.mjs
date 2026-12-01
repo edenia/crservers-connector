@@ -47,7 +47,7 @@ function oneOf(v, path, allowed) {
 
 /** Throws a FactsError naming the first problem; returns the facts unchanged when valid. */
 export function validateFacts(f) {
-  obj(f, 'facts', ['version', 'template', 'languages', 'business', 'contact', 'location', 'hours', 'social', 'items', 'brand']);
+  obj(f, 'facts', ['version', 'template', 'languages', 'business', 'photo', 'contact', 'location', 'hours', 'social', 'items', 'brand']);
   if (f.version !== 1) throw new FactsError('version', 'must be 1');
   oneOf(f.template, 'template', TEMPLATES);
   arr(f.languages, 'languages', 2, { min: 1 }).forEach((l, i) => oneOf(l, `languages[${i}]`, LANGS));
@@ -59,6 +59,7 @@ export function validateFacts(f) {
   if (f.business.description !== undefined) str(f.business.description, 'business.description', 600);
   if (f.business.domain !== undefined) str(f.business.domain, 'business.domain', 253, { re: /^[a-z0-9.-]+$/i });
 
+  if (f.photo !== undefined) str(f.photo, 'photo', 40, { min: 1, re: /^[a-z0-9-]+$/ });
   if (f.contact !== undefined) {
     obj(f.contact, 'contact', ['whatsapp', 'phone', 'email']);
     if (f.contact.whatsapp !== undefined) str(f.contact.whatsapp, 'contact.whatsapp', 16, { re: E164 });

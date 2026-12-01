@@ -132,6 +132,24 @@ describe('POST /client-area/starter-site', () => {
     expect(broken.json).toMatchObject({ ok: false, error: 'registration_failed' });
   });
 
+  it('check: unknown before registration, placeholder, starter_unchanged with details, changed after an edit', async () => {
+    const reg = (extra: Record<string, unknown> = {}) => ({ account_id: 30, domain: DOMAIN, kind: 'main', protected_dirs: [], ...extra });
+    expect((await call({ service_id: 30, client_id: 45, action: 'check', registration: reg() })).json).toEqual({ ok: true, state: 'unknown' });
+    expect((await call({ service_id: 30, client_id: 45, action: 'check', registration: reg({ site_setup: setup() }) })).json).toEqual({ ok: true, state: 'placeholder' });
+    const pub = await call({ service_id: 30, client_id: 45, action: 'publish', facts, registration: reg() });
+    expect(pub.status).toBe(200);
+    const c = await call({ service_id: 30, action: 'check', registration: reg() });
+    expect(c.json).toMatchObject({ ok: true, state: 'starter_unchanged', release_id: pub.json!.release_id, release_number: 1, url: `https://${DOMAIN}/`, template: 'general', draft: 'plain', languages: ['es'], photo: expect.any(String) });
+    expect(fs.text('index.html')).toContain('Taller Los Robles'); // check publishes nothing
+    fs.put('index.html', 'mi propio sitio');
+    expect((await call({ service_id: 30, action: 'check', registration: reg() })).json).toEqual({ ok: true, state: 'changed' });
+  });
+
+  it('refuses a registration for another service and an unknown action', async () => {
+    expect((await call({ service_id: 31, action: 'check', registration: { account_id: 99, domain: DOMAIN } })).status).toBe(400);
+    expect((await call({ service_id: 31, action: 'delete', registration: { domain: DOMAIN } })).status).toBe(400);
+  });
+
   it('refuses a missing domain or service', async () => {
     expect((await call({ facts, registration: {} })).status).toBe(400);
     expect((await call({ service_id: -1, facts, registration: { domain: DOMAIN } })).status).toBe(400);

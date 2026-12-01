@@ -32,16 +32,46 @@ export function loadTemplate(name, root = ROOT) {
   }
   const partials = {};
   for (const f of readdirSync(join(root, 'shared', 'partials'))) partials[f.replace(/\.html$/, '')] = readFileSync(join(root, 'shared', 'partials', f), 'utf8');
+  const catalog = readJson(join(root, 'shared', 'photos.json')).photos;
+  const photos = (manifest.photos ?? []).map((id) => {
+    const ph = catalog.find((c) => c.id === id);
+    if (!ph) throw new Error(`${name}: photo ${id} is not in shared/photos.json`);
+    return ph;
+  });
+  if (!photos.length) throw new Error(`${name}: template.json lists no photos`);
   return {
     name,
     dir,
     root,
     manifest,
+    photos,
     strings,
     partials,
     page: readFileSync(join(dir, 'page.html'), 'utf8'),
     guide: readFileSync(join(root, 'shared', 'guide.es.md'), 'utf8') + '\n' + readFileSync(join(dir, 'guide.es.md'), 'utf8'),
   };
+}
+
+const fold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/**
+ * The hero photo to pre-select for these facts: the template photo whose keywords appear most often in the
+ * business name and description; the template's first photo when none match. The client confirms it.
+ */
+export function suggestPhoto(tpl, facts) {
+  const text = ` ${fold(`${facts.business.name} ${facts.business.description ?? ''}`).replace(/[^a-z0-9]+/g, ' ')} `;
+  let best = tpl.photos[0];
+  let bestScore = 0;
+  for (const ph of tpl.photos) {
+    const score = (ph.keywords ?? []).filter((k) => text.includes(` ${k} `) || text.includes(` ${k}s `) || text.includes(` ${k}es `)).length;
+    if (score > bestScore) [best, bestScore] = [ph, score];
+  }
+  return best.id;
+}
+
+/** The photo the site uses: the one in the facts if the template offers it, else the template's first. */
+export function chosenPhoto(tpl, facts) {
+  return tpl.photos.find((p) => p.id === facts.photo) ?? tpl.photos[0];
 }
 
 /** Whether a section has the facts it needs (all of `needs`, and one of `needs_any` when given). */
@@ -248,7 +278,8 @@ export function renderPage(tpl, facts, lang, slots, ctx) {
   });
 
   const hidden = new Set(tpl.manifest.sections.filter((s) => !sectionShown(s, facts)).map((s) => s.id));
-  const extra = { has_nav: facts.languages.length > 1 || tpl.manifest.sections.some((sec) => sec.nav && !hidden.has(sec.id)) };
+  const photo = chosenPhoto(tpl, facts);
+  const extra = { photo_credit: Boolean(photo.credit?.[lang]), has_nav: facts.languages.length > 1 || tpl.manifest.sections.some((sec) => sec.nav && !hidden.has(sec.id)) };
 
   // Innermost blocks first, so blocks may nest.
   const IF = /<!--crs:if (!?[a-z_.]+)-->((?:(?!<!--crs:if )[\s\S])*?)<!--crs:fi-->/g;
@@ -292,6 +323,8 @@ export function renderPage(tpl, facts, lang, slots, ctx) {
         if (arg === 'social') return socialBlock(facts);
         if (arg === 'phone_pretty') return escapeHtml(prettyPhone(facts.contact?.phone ?? facts.contact?.whatsapp ?? ''));
         if (arg === 'whatsapp_pretty') return escapeHtml(prettyPhone(facts.contact?.whatsapp ?? ''));
+        if (arg === 'hero_alt') return escapeHtml(photo.alt?.[lang] ?? '');
+        if (arg === 'photo_credit') return escapeHtml(photo.credit?.[lang] ?? '');
         if (arg === 'nav')
           return tpl.manifest.sections
             .filter((sec) => sec.nav && !hidden.has(sec.id))
@@ -365,6 +398,8 @@ export function renderSite(name, facts, given = {}, { year = new Date().getFullY
   for (const src of [join(root, 'shared', 'assets'), join(tpl.dir, 'assets')]) {
     for (const p of walk(src)) files.set(`assets/${relative(src, p)}`, readFileSync(p));
   }
+  const photoDir = join(root, 'shared', 'photos', chosenPhoto(tpl, facts).id);
+  for (const p of walk(photoDir)) files.set(`images/${relative(photoDir, p)}`, readFileSync(p));
   for (const p of walk(join(tpl.dir, 'images'))) files.set(`images/${relative(join(tpl.dir, 'images'), p)}`, readFileSync(p));
   return files;
 }

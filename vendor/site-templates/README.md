@@ -31,7 +31,7 @@ scripts/preview.mjs        npm run preview: renders fixtures to dist/ and serves
 - `sections[]`: `id`, and when it shows: `needs` (all of these facts), `needs_any` (one of them), `always_hidden`. `nav: true` puts it in the header menu. `layouts` lists the CSS classes that switch its look.
 - `slots[]`: the only text the AI draft writes. `id` (`<section>.<name>`), `type` (`heading`, `sentence`, `paragraph`), `max` characters, `facts` it may use, and `fallback` for plain substitution (`{fact.path}` pattern, or `t:<string key>`).
 
-The AI draft is asked only for slots of shown sections, as JSON `{ "<slot id>": "plain text" }` per language. With two languages it may also return `items: [{name, text}]` per language, in the same order as the facts (prices always come from the facts). The renderer escapes everything and clips to `max`; the connector's validator rejects invented numbers, emails, phones, URLs and names before that.
+The AI draft is asked only for slots of shown sections, as JSON `{ "<slot id>": "plain text" }` per language. It may also return `photo` (one of the template's photo ids) when the facts carry none. With two languages it may also return `items: [{name, text}]` per language, in the same order as the facts (prices always come from the facts). The renderer escapes everything and clips to `max`; the connector's validator rejects invented numbers, emails, phones, URLs and names before that.
 
 ### Rendering rules
 
@@ -43,7 +43,7 @@ The AI draft is asked only for slots of shown sections, as JSON `{ "<slot id>": 
 
 `POST /client-area/starter-site`, same API key and IP lock as `/client-area/events`.
 
-Request: `{ "service_id": 123, "facts": { …facts v1… }, "registration": { …same fields as the consent exchange… } }`
+Request: `{ "service_id": 123, "facts": { …facts v1, including the confirmed `photo`… }, "registration": { …same fields as the consent exchange… } }`
 
 - Refuses with `409 not_placeholder` unless every file on the site matches the placeholder list, or the site is unchanged since its starter release.
 - Runs the AI draft once per service (`starter_drafts`), falls back to plain substitution, renders with this repo's renderer at a pinned tag, publishes release "Sitio inicial / Starter site".
@@ -51,7 +51,14 @@ Request: `{ "service_id": 123, "facts": { …facts v1… }, "registration": { �
 
 ## Photos
 
-Every photo is listed in its template's `LICENSES.md`. costaricaphotos.com photos are used only where reuse on client sites is confirmed.
+Hero photos live in a shared catalog, `shared/photos.json` (id, kind, keywords, alt ES/EN, credit, source, licence) with the files in `shared/photos/<id>/`. Each template lists the ids it offers in `template.json` `photos` (first = default), about 6–10 per template, by kind of business.
+
+- **The client picks the photo** in the wizard (`facts.photo`), or uploads their own later with the assistant.
+- **Pre-selection:** `suggestPhoto(template, facts)` matches the photo keywords against the business name and description; the AI draft may return `photo` (an id the template offers). Either way the client confirms. The photo changes no text.
+- Only the chosen photo is copied into the site's `images/`.
+- Sources: Unsplash (free licence, commercial use, no credit required; we still record photographer and link) and costaricaphotos.com for the tourism template, where reuse is confirmed.
+
+Never use a photo that shows an identifiable real business (hotel, shop, restaurant, signage or branded vehicles), a recognisable person, or a licence plate: a client's site must not look like someone else's business.
 
 ## Releases
 

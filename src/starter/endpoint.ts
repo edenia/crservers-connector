@@ -12,8 +12,10 @@ import type { Renderer } from './templates.js';
  * starter site (docs/ARCHITECTURE.md, "Starter sites"). Signed with REQ_KEY like /client-area/events
  * (X-Crs-Signature, `at` within 5 minutes, single-use `nonce`). Not an MCP tool.
  *
- * Body: { at, nonce, service_id, facts: {…facts v1…},
- *         registration: { domain, kind?, protected_dirs?, site_setup? } }
+ * Body: { at, nonce, service_id, client_id?, action?: "publish" (default) | "check", facts: {…facts v1…} (publish),
+ *         registration: { account_id?, domain, kind?, protected_dirs?, site_setup? } }  (one ClientAreaSite entry)
+ * check: { ok: true, state: "placeholder" | "starter_unchanged" | "changed" | "unknown", frozen?, and for
+ *          starter_unchanged release_id, release_number, url, template, draft, languages, photo? }. No draft, no publish.
  *   registration carries what the consent exchange carries today: the domain, its layout, and (first time) the
  *   deploy user sealed as in the code exchange (node host, user, password; src/auth/sitesetup.ts).
  * Answer: { ok: true, release_id, release_number, draft: "ai" | "plain", url, languages }
@@ -42,6 +44,7 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     const j = verifySigned(d.reqKey, body, req.get('x-crs-signature') ?? '');
     if (!j) return void res.status(401).json({ ok: false });
     const serviceId = Number(j.service_id);
+    const action = j.action === undefined ? 'publish' : j.action;
     const reg = (j.registration ?? {}) as Record<string, unknown>;
     const domain = typeof reg.domain === 'string' ? reg.domain.toLowerCase() : '';
     const kind = reg.kind === undefined ? undefined : (reg.kind as SiteKind);
@@ -49,9 +52,12 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     if (
       !Number.isInteger(serviceId) || serviceId <= 0 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(domain) || domain.length > 253 ||
       (kind !== undefined && !KINDS.includes(kind)) || !Array.isArray(dirs) || !dirs.every((x) => typeof x === 'string' && x.length <= 255) ||
-      (reg.site_setup !== undefined && typeof reg.site_setup !== 'string')
+      (reg.site_setup !== undefined && typeof reg.site_setup !== 'string') ||
+      // registration is one ClientAreaSite entry of the consent exchange: its account_id is the service.
+      (reg.account_id !== undefined && Number(reg.account_id) !== serviceId) ||
+      (action !== 'publish' && action !== 'check')
     ) {
-      return void res.status(400).json({ ok: false, error: 'bad_request', detail: 'service_id and registration.domain are required' });
+      return void res.status(400).json({ ok: false, error: 'bad_request', detail: 'service_id, registration.domain (and registration.account_id = service_id when sent) are required; action is publish or check' });
     }
     const fresh = await d.pool.query('INSERT INTO client_area_events (nonce, service_id, event) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [j.nonce, serviceId, 'starter_site']);
     if (fresh.rowCount === 0) return void res.status(409).json({ ok: false, error: 'replay' });
@@ -63,11 +69,13 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     };
 
     let facts;
-    try {
-      facts = checkFacts(d.renderer, j.facts, domain);
-    } catch (e) {
-      if (e instanceof StarterError) return fail(e.code, e.detail);
-      throw e;
+    if (action === 'publish') {
+      try {
+        facts = checkFacts(d.renderer, j.facts, domain);
+      } catch (e) {
+        if (e instanceof StarterError) return fail(e.code, e.detail);
+        throw e;
+      }
     }
 
     // Registration, as in the consent exchange: (re)store the deploy user when sent, then the site must exist.
@@ -80,6 +88,7 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
       }
     }
     const site = await d.sites.byAccount(serviceId, domain);
+    if (!site && action === 'check') return void res.json({ ok: true, state: 'unknown' });
     if (!site) return fail('registration_failed', 'No deploy user registered for this site; send registration.site_setup');
     if (kind) {
       await d.sites.setLayout(site.id, kind, dirs as string[]);
@@ -87,9 +96,26 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
       site.protectedDirs = dirs as string[];
     }
 
+    if (action === 'check') {
+      // What the site holds now, without publishing or drafting. `unknown`: the connector can't list the site.
+      try {
+        const c = await d.service.classify(site, await d.openFs(site.id));
+        const st = c.kind === 'starter_unchanged' ? c.state : null;
+        const draft = st && Object.values(st.given).some((g) => g && Object.entries(g).some(([k, v]) => k !== 'items' && typeof v === 'string')) ? 'ai' : 'plain';
+        log({ service_id: serviceId, ok: true, check: c.kind });
+        return void res.json({
+          ok: true, state: c.kind, ...(site.status !== 'active' ? { frozen: true } : {}),
+          ...(st ? { release_id: st.releaseId, release_number: st.releaseNumber, url: `https://${site.domain}/`, template: st.template, draft, languages: st.facts.languages, ...(st.facts.photo ? { photo: st.facts.photo } : {}) } : {}),
+        });
+      } catch (e) {
+        log({ service_id: serviceId, ok: false, check: 'unknown', error: (e as Error).message.slice(0, 120) });
+        return void res.json({ ok: true, state: 'unknown' });
+      }
+    }
+
     try {
-      const r = await d.service.publish({ site, fs: await d.openFs(site.id), facts });
-      log({ service_id: serviceId, ok: true, release: r.releaseNumber, draft: r.draft, draft_outcome: r.draftOutcome, mode: r.mode, template: facts.template, languages: facts.languages.length });
+      const r = await d.service.publish({ site, fs: await d.openFs(site.id), facts: facts! });
+      log({ service_id: serviceId, ok: true, release: r.releaseNumber, draft: r.draft, draft_outcome: r.draftOutcome, mode: r.mode, template: facts!.template, languages: r.languages.length });
       d.support?.record({ kind: 'starter_site', ok: true, serviceId, siteIds: [site.id] });
       res.json({ ok: true, release_id: r.releaseId, release_number: r.releaseNumber, draft: r.draft, url: r.url, languages: r.languages });
     } catch (e) {

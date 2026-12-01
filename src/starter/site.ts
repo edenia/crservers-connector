@@ -180,17 +180,16 @@ export class StarterSiteService {
     if (site.status !== 'active') throw new StarterError('site_frozen', 'Publishing is paused for this service');
     return this.d.lock(site.serviceId, async () => {
       const tpl = this.d.renderer.loadTemplate(facts.template);
-      const state = await this.d.store.get(site.id);
-      const live = await liveFiles(fs, site.protectedDirs);
-      const unchanged = state ? await this.unchangedSinceStarter(site, fs, live, state) : false;
-      if (!unchanged && !(await placeholderOnly(fs, live))) {
+      const { kind, state, live } = await this.classify(site, fs);
+      if (kind === 'changed') {
         throw new StarterError('not_placeholder', 'The site has files that are not the hosting placeholder, and it changed since its starter release');
       }
-      const mode: StarterResult['mode'] = unchanged ? 'update' : 'first';
+      const mode: StarterResult['mode'] = kind === 'starter_unchanged' ? 'update' : 'first';
 
       // Texts: staff-reviewed ones; else the last starter publish's (update); else the one AI draft.
       let given: GivenSlots;
       let outcome: string;
+      let draftPhoto: string | undefined;
       if (input.given) {
         given = sanitizeGiven(input.given);
         outcome = 'staff_texts';
@@ -201,12 +200,19 @@ export class StarterSiteService {
         const res: DraftResult = await this.d.drafter.draft({ serviceId: site.serviceId, staff: Boolean(input.staff), tpl, facts });
         given = res.given;
         outcome = res.outcome;
+        draftPhoto = res.photo;
         if (res.outcome === 'used') {
           const stored = await this.d.ledger.get(site.serviceId, Boolean(input.staff));
           given = stored?.slots && stored.facts ? reuseTexts(this.d.renderer, tpl, stored.slots, stored.facts, facts) : {};
+          draftPhoto = stored?.facts?.photo;
           outcome = 'used';
         }
       }
+      // Hero photo: the client's pick; else the one kept from the last starter publish (update) or the draft's;
+      // else the keyword pre-selection. Only ids the template offers.
+      const offered = (id: string | undefined) => (id && tpl.photos.some((p) => p.id === id) ? id : undefined);
+      const photo = offered(facts.photo) ?? (mode === 'update' ? offered(state?.facts.photo) : undefined) ?? offered(draftPhoto) ?? this.d.renderer.suggestPhoto(tpl, facts);
+      facts = { ...facts, photo };
       given = onlyLanguages(given, facts.languages);
       const usedAi = Object.values(given).some((g) => g && Object.keys(g).length > 0);
       // Plain substitution can only repeat the facts as the client typed them, in one language: without written
@@ -250,6 +256,24 @@ export class StarterSiteService {
         throw e;
       }
     });
+  }
+
+  /**
+   * What the site holds now (the client area's `check`, and the gate of every publish):
+   * placeholder (only untouched placeholder files, or nothing), starter_unchanged (exactly the last starter
+   * publish), or changed (anything else).
+   */
+  async classify(site: Site, fs: SiteFs): Promise<{ kind: 'placeholder' | 'starter_unchanged' | 'changed'; state: StarterState | null; live: Set<string> }> {
+    const state = await this.d.store.get(site.id);
+    const live = await liveFiles(fs, site.protectedDirs);
+    if (state && (await this.unchangedSinceStarter(site, fs, live, state))) return { kind: 'starter_unchanged', state, live };
+    if (await placeholderOnly(fs, live)) return { kind: 'placeholder', state, live };
+    return { kind: 'changed', state, live };
+  }
+
+  /** The stored starter publish of a site (for `check`). */
+  async starterState(siteId: string): Promise<StarterState | null> {
+    return this.d.store.get(siteId);
   }
 
   /** The newest release is the starter one, and every page file (and the guide) is exactly what it wrote. */

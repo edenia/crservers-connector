@@ -31,6 +31,8 @@ export interface DraftResult {
   /** Slots rejected by the validator, per language (ids only). */
   rejected: number;
   costUsd: number;
+  /** Hero photo the draft picked (one of the template's ids), when the client picked none. */
+  photo?: string;
 }
 
 export interface Drafter {
@@ -85,6 +87,7 @@ export class StarterDrafter implements Drafter {
     let outTok = 0;
     let unknownCost = 0;
     const given: GivenSlots = {};
+    let photo: string | undefined;
     const errors: string[] = [];
     let rejected = 0;
     try {
@@ -98,6 +101,9 @@ export class StarterDrafter implements Drafter {
           const r = this.accept(req, res.json, facts);
           rejected += r.rejected;
           if (Object.keys(r.slots).length || r.items) given[req.lang] = { ...r.slots, ...(r.items ? { items: r.items } : {}) };
+          // Only one of the template's photo ids is accepted; anything else is dropped.
+          const ph = (res.json as Record<string, unknown> | null)?.photo;
+          if (typeof ph === 'string' && req.photoIds.includes(ph)) photo = ph;
         } catch (e) {
           if (e instanceof ProviderError) {
             inTok += e.inputTokens;
@@ -120,13 +126,13 @@ export class StarterDrafter implements Drafter {
     const costUsd = round6((inTok * s.priceInPerMTok + outTok * s.priceOutPerMTok) / 1e6 + unknownCost);
     const langsDone = Object.keys(given).length;
     const outcome: DraftOutcome = langsDone === 0 ? 'failed' : langsDone < facts.languages.length || rejected > 0 ? 'partial' : 'ai';
-    await this.d.ledger.finish(claim.id, { outcome, costUsd, inputTokens: inTok, outputTokens: outTok, slots: langsDone ? given : null, facts: langsDone ? facts : null });
+    await this.d.ledger.finish(claim.id, { outcome, costUsd, inputTokens: inTok, outputTokens: outTok, slots: langsDone ? given : null, facts: langsDone ? { ...facts, ...(photo ? { photo } : {}) } : null });
     log({ service_id: serviceId, staff, provider: provider.name, model: provider.model, input_tokens: inTok, output_tokens: outTok, cost_usd: costUsd, outcome, rejected, ...(errors.length ? { errors } : {}) });
 
     const warnAt = s.monthlyUsd * 0.8;
     const after = claim.spentBefore + costUsd;
     if (this.d.alert && claim.spentBefore < warnAt && after >= warnAt) this.d.alert({ spentUsd: round6(after), limitUsd: s.monthlyUsd, level: after >= s.monthlyUsd ? 'stop' : 'warn' });
-    return { given, outcome, rejected, costUsd };
+    return { given, outcome, rejected, costUsd, ...(photo ? { photo } : {}) };
   }
 
   /** Sanitizes and validates one language's answer; keeps the slots that pass. */

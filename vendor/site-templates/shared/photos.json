@@ -1,0 +1,216 @@
+{
+  "_doc": "Hero photo catalog. Each photo lives in shared/photos/<id>/ as hero.jpg, hero.webp, hero-800.jpg, hero-800.webp (1440x810 and 800x450) and og.jpg (1200x630). Templates list the ids they offer in template.json \"photos\" (first = default). keywords (accent-free, lower case) let the wizard and plain substitution pre-select one from the business description; the client confirms. Never a photo of an identifiable business, a recognisable person or a licence plate.",
+  "photos": [
+    {
+      "id": "river-crossing",
+      "kind": "nature",
+      "keywords": [
+        "rio",
+        "naturaleza",
+        "aventura",
+        "river",
+        "nature",
+        "adventure"
+      ],
+      "alt": {
+        "es": "Río entre la vegetación de Costa Rica",
+        "en": "River through the Costa Rican rainforest"
+      },
+      "credit": {
+        "es": "Foto de portada: costaricaphotos.com",
+        "en": "Cover photo: costaricaphotos.com"
+      },
+      "source": "costaricaphotos.com, \"River crossing\" (archive id 1009, images/obgrabber/2015-05/be261cff8a.jpeg)",
+      "licence": "Own archive. Reuse on client sites to be confirmed by Xavier.",
+      "status": "placeholder"
+    },
+    {
+      "id": "plants-table",
+      "kind": "neutral",
+      "keywords": [
+        "oficina",
+        "consultorio",
+        "estudio",
+        "plantas",
+        "vivero",
+        "jardin",
+        "office",
+        "studio",
+        "plants",
+        "garden"
+      ],
+      "alt": {
+        "es": "Plantas en macetas sobre una mesa de madera junto a una ventana",
+        "en": "Potted plants on a wooden table by a window"
+      },
+      "credit": null,
+      "source": "Unsplash, photo 7kF7uh-VZqY by @helloimnik (https://unsplash.com/photos/7kF7uh-VZqY)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "workshop-bench",
+      "kind": "workshop",
+      "keywords": [
+        "taller",
+        "carpinteria",
+        "ebanisteria",
+        "muebles",
+        "madera",
+        "restauracion",
+        "artesania",
+        "reparacion",
+        "workshop",
+        "carpentry",
+        "furniture",
+        "wood",
+        "woodworking",
+        "repair",
+        "restoration"
+      ],
+      "alt": {
+        "es": "Mesa de trabajo con herramientas en un taller iluminado por el sol",
+        "en": "Workbench with tools in a sunlit workshop"
+      },
+      "credit": null,
+      "source": "Unsplash, photo KKY0GrQPqVo by HENG YIN (@maple_yin) (https://unsplash.com/photos/KKY0GrQPqVo)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "workshop-window",
+      "kind": "workshop",
+      "keywords": [
+        "taller",
+        "herramientas",
+        "mecanica",
+        "herreria",
+        "oficio",
+        "workshop",
+        "tools",
+        "mechanic",
+        "trade"
+      ],
+      "alt": {
+        "es": "Herramientas colgadas junto a la ventana de un taller",
+        "en": "Tools hanging by the window of a workshop"
+      },
+      "credit": null,
+      "source": "Unsplash, photo MWti0Vr2A-M by Darin Wicentowich (@darwic65) (https://unsplash.com/photos/MWti0Vr2A-M)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "hands-wood",
+      "kind": "crafts",
+      "keywords": [
+        "artesania",
+        "artesano",
+        "hecho a mano",
+        "manualidades",
+        "carpintero",
+        "oficio",
+        "crafts",
+        "handmade",
+        "artisan",
+        "maker"
+      ],
+      "alt": {
+        "es": "Manos marcando una tabla de madera con un lápiz",
+        "en": "Hands marking a wooden board with a pencil"
+      },
+      "credit": null,
+      "source": "Unsplash, photo GfYA6q5ESLI by @craftkitties (https://unsplash.com/photos/GfYA6q5ESLI)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "desk-lamp",
+      "kind": "office",
+      "keywords": [
+        "abogado",
+        "abogados",
+        "contador",
+        "contabilidad",
+        "consultoria",
+        "asesoria",
+        "notaria",
+        "oficina",
+        "servicios",
+        "lawyer",
+        "accountant",
+        "accounting",
+        "consulting",
+        "office",
+        "services"
+      ],
+      "alt": {
+        "es": "Escritorio de madera con una lámpara junto a una pared blanca",
+        "en": "Wooden desk with a lamp against a white wall"
+      },
+      "credit": null,
+      "source": "Unsplash, photo 3A4XZUopCJA by @lishakov (https://unsplash.com/photos/3A4XZUopCJA)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "shop-lamps",
+      "kind": "shop",
+      "keywords": [
+        "tienda",
+        "boutique",
+        "regalos",
+        "artesanias",
+        "decoracion",
+        "productos",
+        "venta",
+        "shop",
+        "store",
+        "gifts",
+        "decor",
+        "products"
+      ],
+      "alt": {
+        "es": "Interior de una tienda con lámparas de fibra natural y estantes",
+        "en": "Shop interior with woven lamps and shelves"
+      },
+      "credit": null,
+      "source": "Unsplash, photo n83UOvQbbcI by Nguyen Tony (@tannguyen200196) (https://unsplash.com/photos/n83UOvQbbcI)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "wood-texture",
+      "kind": "neutral",
+      "keywords": [],
+      "alt": {
+        "es": "Textura de madera clara",
+        "en": "Light wood grain texture"
+      },
+      "credit": null,
+      "source": "Unsplash, photo IBy4mT_jDd0 by @zoshuacolah (https://unsplash.com/photos/IBy4mT_jDd0)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "kitchen-vegetables",
+      "kind": "food",
+      "keywords": [
+        "cocina",
+        "comida",
+        "catering",
+        "chef",
+        "alimentos",
+        "verduras",
+        "organico",
+        "panaderia",
+        "kitchen",
+        "food",
+        "cooking",
+        "vegetables",
+        "organic",
+        "bakery"
+      ],
+      "alt": {
+        "es": "Verduras frescas sobre una tabla de cortar en una cocina",
+        "en": "Fresh vegetables on a cutting board in a kitchen"
+      },
+      "credit": null,
+      "source": "Unsplash, photo xoWNIXzULMs by THLT LCX (@thlt_lcx) (https://unsplash.com/photos/xoWNIXzULMs)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    }
+  ]
+}

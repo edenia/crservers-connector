@@ -241,7 +241,7 @@ export class StarterSiteService {
           releaseId: release.id,
           releaseNumber: release.number,
         });
-        await this.d.audit?.add(site.id, 'owner', 'starter_site', { release: release.number, template: facts.template, template_version: tpl.manifest.version, languages: facts.languages, draft: usedAi ? 'ai' : 'plain', mode, staff: Boolean(input.staff) });
+        await this.d.audit?.add(site.id, input.staff ? STARTER_DRAFT_BY : 'owner', 'starter_site', { release: release.number, template: facts.template, template_version: tpl.manifest.version, languages: facts.languages, draft: usedAi ? 'ai' : 'plain', mode, staff: Boolean(input.staff) });
         return { releaseId: release.id, releaseNumber: release.number, draft: usedAi ? 'ai' : 'plain', draftOutcome: outcome, url: `https://${site.domain}/`, mode, languages: facts.languages };
       } catch (e) {
         await this.d.core.discardDraft(draft.id, site.id).catch(() => undefined);

@@ -29,7 +29,10 @@ export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pic
     if (ev.event === 'unsuspend') await d.sites.setStatus(ev.serviceId, 'active');
     if (ev.event === 'terminate' || ev.event === 'revoke') for (const site of sites) revoked += await d.provider.revokeSite(site.id);
     // Starter-site facts and draft texts are kept only while the service lives (or stays with its owner).
-    if ((ev.event === 'terminate' || ev.event === 'revoke') && d.forgetStarter) await d.forgetStarter(ev.serviceId);
+    // A failure here must not fail the event (its nonce is already spent): logged, the rows stay until a retry by hand.
+    if ((ev.event === 'terminate' || ev.event === 'revoke') && d.forgetStarter) {
+      await d.forgetStarter(ev.serviceId).catch((e: Error) => console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_forget_failed', service_id: ev.serviceId, error: e.message.slice(0, 200) })));
+    }
     console.log(JSON.stringify({ t: new Date().toISOString(), event: `client_area_${ev.event}`, service_id: ev.serviceId, sites: sites.length, revoked }));
     res.json({ ok: true });
   };

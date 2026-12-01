@@ -78,23 +78,27 @@ describe('starter_sites (Postgres)', () => {
   });
 
   it('one starter publish per service at a time', async () => {
-    const lock = pgServiceLock(DB);
+    const lock = pgServiceLock(DB, pool);
     let release!: () => void;
     const held = lock(400, () => new Promise<void>((ok) => (release = ok)));
     await new Promise((ok) => setTimeout(ok, 50));
+    expect(await lock.isHeld(400)).toBe(true);
+    expect(await lock.isHeld(401)).toBe(false);
     await expect(lock(400, async () => 1)).rejects.toBeInstanceOf(StarterError);
     expect(await lock(401, async () => 2)).toBe(2);
     release();
     await held;
+    expect(await lock.isHeld(400)).toBe(false);
     expect(await lock(400, async () => 3)).toBe(3);
   });
 
   it('caps concurrent starter publishes', async () => {
-    const lock = pgServiceLock(DB, 2);
+    const lock = pgServiceLock(DB, pool, 2);
     const gates: (() => void)[] = [];
     const running = [500, 501].map((id) => lock(id, () => new Promise<void>((ok) => gates.push(ok))));
     await new Promise((ok) => setTimeout(ok, 100));
     await expect(lock(502, async () => 1)).rejects.toMatchObject({ code: 'busy' });
+    expect(await lock.isHeld(502)).toBe(false); // checks are not counted against the cap
     gates.forEach((g) => g());
     await Promise.all(running);
     expect(await lock(502, async () => 2)).toBe(2);

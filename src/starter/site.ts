@@ -93,7 +93,10 @@ export class MemoryStarterStore implements StarterStore {
 }
 
 /** One starter publish per service at a time. */
-export type ServiceLock = <T>(serviceId: number, fn: () => Promise<T>) => Promise<T>;
+export type ServiceLock = (<T>(serviceId: number, fn: () => Promise<T>) => Promise<T>) & {
+  /** Whether a starter publish holds the service's lock right now (a quick probe). */
+  isHeld(serviceId: number): Promise<boolean>;
+};
 
 /** Starter publishes running at once in this process; more answer `busy` (the client area retries). */
 export const MAX_CONCURRENT_STARTER = 3;
@@ -103,9 +106,9 @@ export const MAX_CONCURRENT_STARTER = 3;
  * up to the draft time and also needs pool connections, so holding pool connections for locks could starve
  * every MCP tool. At most MAX_CONCURRENT_STARTER at once.
  */
-export function pgServiceLock(connectionString: string, max = MAX_CONCURRENT_STARTER): ServiceLock {
+export function pgServiceLock(connectionString: string, pool?: Pool, max = MAX_CONCURRENT_STARTER): ServiceLock {
   let running = 0;
-  return async (serviceId, fn) => {
+  const lock = async <T>(serviceId: number, fn: () => Promise<T>): Promise<T> => {
     if (running >= max) throw new StarterError('busy', 'Too many starter sites are being published right now; try again in a minute');
     running++;
     const c = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000 });
@@ -119,11 +122,24 @@ export function pgServiceLock(connectionString: string, max = MAX_CONCURRENT_STA
       await c.end().catch(() => undefined);
     }
   };
+  // Probe: take and drop the lock at once on a pooled connection (held for two quick queries only).
+  const isHeld = async (serviceId: number): Promise<boolean> => {
+    if (!pool) return false;
+    const c = await pool.connect();
+    try {
+      const got = (await c.query('SELECT pg_try_advisory_lock(727005, $1) AS ok', [serviceId])).rows[0].ok;
+      if (got) await c.query('SELECT pg_advisory_unlock(727005, $1)', [serviceId]);
+      return !got;
+    } finally {
+      c.release();
+    }
+  };
+  return Object.assign(lock, { isHeld });
 }
 
 export function memoryServiceLock(): ServiceLock {
   const held = new Set<number>();
-  return async (serviceId, fn) => {
+  const lock = async <T>(serviceId: number, fn: () => Promise<T>): Promise<T> => {
     if (held.has(serviceId)) throw new StarterError('busy', 'Another starter publish for this service is running');
     held.add(serviceId);
     try {
@@ -132,6 +148,7 @@ export function memoryServiceLock(): ServiceLock {
       held.delete(serviceId);
     }
   };
+  return Object.assign(lock, { isHeld: async (serviceId: number) => held.has(serviceId) });
 }
 
 export interface StarterDeps {
@@ -291,9 +308,13 @@ export class StarterSiteService {
     });
   }
 
-  /** `classify` under the service's lock (the client area's `check`): `busy` while a starter publish runs. */
+  /**
+   * `classify` for the client area's `check`: `busy` while a starter publish for the service runs. It only probes
+   * the lock (no connection held, not counted against the publish cap), so dashboards never queue behind publishes.
+   */
   async check(site: Site, fs: SiteFs): Promise<Classified> {
-    return this.d.lock(site.serviceId, () => this.classify(site, fs));
+    if (await this.d.lock.isHeld(site.serviceId)) throw new StarterError('busy', 'A starter publish for this service is running');
+    return this.classify(site, fs);
   }
 
   /**
@@ -304,12 +325,18 @@ export class StarterSiteService {
   async classify(site: Site, fs: SiteFs): Promise<Classified> {
     const state = await this.d.store.get(site.id);
     const live = await liveFiles(fs, site.protectedDirs);
+    // Decide from the file list first: a site with any file that is neither a placeholder file nor one the last
+    // starter publish wrote is `changed`, without downloading anything (most sites in use).
+    const latest = state ? (await this.d.core.listReleases(site.id))[0] : undefined;
+    const mayBeStarter = Boolean(state && latest?.id === state.releaseId && [...live].every((p) => p in state.files || (p !== SITE_GUIDE && isSkeletonPath(p))));
+    const mayBePlaceholder = [...live].every((p) => p !== SITE_GUIDE && isSkeletonPath(p));
+    if (!mayBeStarter && !mayBePlaceholder) return { kind: 'changed', state, live, hashes: new Map() };
     // Every page file is read once: its hash is what the publish later bases its writes on (overwrite guard).
     const data = new Map<string, Buffer>();
     for (const p of live) data.set(p, await fs.read(p));
     const hashes = new Map([...data].map(([p, b]) => [p, sha256(b)]));
-    if (state && (await this.unchangedSinceStarter(site, data, state))) return { kind: 'starter_unchanged', state, live, hashes };
-    if (placeholderOnly(data)) return { kind: 'placeholder', state, live, hashes };
+    if (mayBeStarter && state && (await this.unchangedSinceStarter(site, data, state))) return { kind: 'starter_unchanged', state, live, hashes };
+    if (mayBePlaceholder && placeholderOnly(data)) return { kind: 'placeholder', state, live, hashes };
     return { kind: 'changed', state, live, hashes };
   }
 

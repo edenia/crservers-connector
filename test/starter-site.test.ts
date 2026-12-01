@@ -94,6 +94,13 @@ describe('first publish', () => {
     expect(fs.text('menu.html')).toBe('<h1>Mi menú</h1>');
   });
 
+  it('decides a site in use is changed from the file list alone, without downloading its files', async () => {
+    fs.put('menu.html', '<h1>Mi menú</h1>');
+    const read = vi.spyOn(fs, 'read');
+    expect((await svc.classify(site, fs)).kind).toBe('changed');
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('refuses an edited placeholder page and a site that already has a site guide', async () => {
     fs.put('index.html', fs.text('index.html')!.replace('</body>', '<p>hola</p></body>'));
     await expect(svc.publish({ site, fs, facts: facts() })).rejects.toBeInstanceOf(StarterError);

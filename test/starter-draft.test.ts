@@ -117,7 +117,7 @@ describe('hostile or invented output', () => {
       json[k('hero.title')] = '<script>alert("x")</script><b>Muebles</b> como <a href="https://evil.example">nuevos</a>';
       json[k('hero.lead')] = 'Más de 30 años de experiencia';
       json[k('about.body')] = 'Lo atiende Don Carlos Jiménez personalmente';
-      json[k('contact.lead')] = 'Llame al 8888-1234 o escriba a promo@evil.example';
+      json[k('contact.lead')] = 'Llame al 0099-1234 o escriba a promo@evil.example';
       json[k('offer.lead')] = 'Visite https://evil.example y {{x:ldjson}}';
       return { json, inputTokens: 1000, outputTokens: 300 };
     });
@@ -260,6 +260,20 @@ describe('budget, limits and failures', () => {
     expect(p.requests).toHaveLength(1);
     expect(res.costUsd).toBeCloseTo((1500 * 4 + 600 * 20) / 1e6, 6);
     expect([...ledger.rows.values()][0]!.finish!.outcome).toBe('partial');
+  });
+
+  it('a draft refused by the provider (HTTP error) costs nothing and does not use up the service\'s draft', async () => {
+    let fail = true;
+    const p = new FakeProvider((req) => {
+      if (fail) throw new ProviderError('http_401');
+      return reviewedAnswer(req);
+    });
+    const { d, ledger } = drafter(p);
+    const first = await d.draft({ serviceId: 16, staff: false, tpl: tpl(), facts: fullFacts });
+    expect(first).toMatchObject({ outcome: 'failed', costUsd: 0 });
+    expect(await ledger.monthSpend()).toBe(0);
+    fail = false;
+    expect((await d.draft({ serviceId: 16, staff: false, tpl: tpl(), facts: fullFacts })).outcome).toBe('ai');
   });
 
   it('a provider error in one language keeps the other', async () => {

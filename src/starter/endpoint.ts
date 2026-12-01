@@ -84,7 +84,9 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
         const s = openSiteSetup(d.reqKey, reg.site_setup);
         await d.sites.upsertSetup({ serviceId, domain, ...(kind ? { kind } : {}), ftpHost: s.ftpHost, ftpUser: s.ftpUser, ftpPassword: s.ftpPassword });
       } catch (e) {
-        return fail('registration_failed', `Site setup could not be opened (${(e as Error).message.slice(0, 80)})`);
+        // The reason stays in the log line only: a parse error could quote decrypted bytes.
+        console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_site_setup_failed', service_id: serviceId, error: (e as Error).name }));
+        return fail('registration_failed', 'Site setup could not be opened');
       }
     }
     const site = await d.sites.byAccount(serviceId, domain);
@@ -99,7 +101,8 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     if (action === 'check') {
       // What the site holds now, without publishing or drafting. `unknown`: the connector can't list the site.
       try {
-        const c = await d.service.classify(site, await d.openFs(site.id));
+        // Under the service's lock, so a check during a publish never reads a half-written site.
+        const c = await d.service.check(site, await d.openFs(site.id));
         const st = c.kind === 'starter_unchanged' ? c.state : null;
         const draft = st && Object.values(st.given).some((g) => g && Object.entries(g).some(([k, v]) => k !== 'items' && typeof v === 'string')) ? 'ai' : 'plain';
         log({ service_id: serviceId, ok: true, check: c.kind });
@@ -108,6 +111,7 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
           ...(st ? { release_id: st.releaseId, release_number: st.releaseNumber, url: `https://${site.domain}/`, template: st.template, draft, languages: st.facts.languages, ...(st.facts.photo ? { photo: st.facts.photo } : {}) } : {}),
         });
       } catch (e) {
+        if (e instanceof StarterError && e.code === 'busy') return fail('busy', e.detail, [site.id]);
         log({ service_id: serviceId, ok: false, check: 'unknown', error: (e as Error).message.slice(0, 120) });
         return void res.json({ ok: true, state: 'unknown' });
       }

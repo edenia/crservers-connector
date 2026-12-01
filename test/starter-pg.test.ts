@@ -72,11 +72,13 @@ describe('starter_sites (Postgres)', () => {
     if (c.ok) await l.finish(c.id, { outcome: 'ai', costUsd: 0.01, inputTokens: 1, outputTokens: 1, slots: { es: { a: 'b' } }, facts });
     await s.forgetService(300);
     expect(await s.get(site)).toBeNull();
-    expect(await l.get(300, false)).toEqual({ outcome: 'ai', slots: null, facts: null });
+    // Released: a new owner can get a draft; the cost still counts toward the month.
+    expect(await l.get(300, false)).toBeNull();
+    expect((await claim(l, 300)).ok).toBe(true);
   });
 
   it('one starter publish per service at a time', async () => {
-    const lock = pgServiceLock(pool);
+    const lock = pgServiceLock(DB);
     let release!: () => void;
     const held = lock(400, () => new Promise<void>((ok) => (release = ok)));
     await new Promise((ok) => setTimeout(ok, 50));
@@ -85,6 +87,17 @@ describe('starter_sites (Postgres)', () => {
     release();
     await held;
     expect(await lock(400, async () => 3)).toBe(3);
+  });
+
+  it('caps concurrent starter publishes', async () => {
+    const lock = pgServiceLock(DB, 2);
+    const gates: (() => void)[] = [];
+    const running = [500, 501].map((id) => lock(id, () => new Promise<void>((ok) => gates.push(ok))));
+    await new Promise((ok) => setTimeout(ok, 100));
+    await expect(lock(502, async () => 1)).rejects.toMatchObject({ code: 'busy' });
+    gates.forEach((g) => g());
+    await Promise.all(running);
+    expect(await lock(502, async () => 2)).toBe(2);
   });
 
   it('accepts the new support record kinds', async () => {

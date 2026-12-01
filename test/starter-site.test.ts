@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeployCore } from '../src/deploy/core.js';
 import { MemorySiteFs } from '../src/deploy/sitefs.js';
 import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../src/deploy/stores.js';
@@ -118,6 +118,55 @@ describe('first publish', () => {
 
   it('refuses a frozen site', async () => {
     await expect(svc.publish({ site: { ...site, status: 'frozen' }, fs, facts: facts() })).rejects.toMatchObject({ code: 'site_frozen' });
+  });
+});
+
+describe('overwrite guard and bookkeeping', () => {
+  it('refuses when the client changes the site while the draft runs, and leaves their change in place', async () => {
+    const slow = new Fake();
+    const orig = slow.call.bind(slow);
+    slow.call = async (req: DraftRequest) => {
+      if (slow.calls === 0) fs.put('index.html', '<h1>Subido por FTP</h1>'); // the client uploads during the draft
+      return orig(req);
+    };
+    const drafter = new StarterDrafter({ renderer: r, ledger, provider: slow, settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 1, monthlyUsd: 20, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
+    const s2 = new StarterSiteService({ renderer: r, core, drafter, ledger, store, lock: memoryServiceLock() });
+    await expect(s2.publish({ site, fs, facts: facts() })).rejects.toMatchObject({ code: 'not_placeholder' });
+    expect(fs.text('index.html')).toBe('<h1>Subido por FTP</h1>');
+    expect(await core.listReleases(site.id)).toEqual([]);
+  });
+
+  it('a check while a publish runs answers busy instead of reading a half-written site', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => (release = ok));
+    const slow = new Fake();
+    const orig = slow.call.bind(slow);
+    slow.call = async (req: DraftRequest) => {
+      await gate;
+      return orig(req);
+    };
+    const drafter = new StarterDrafter({ renderer: r, ledger, provider: slow, settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 1, monthlyUsd: 20, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
+    const s2 = new StarterSiteService({ renderer: r, core, drafter, ledger, store, lock: memoryServiceLock() });
+    const pub = s2.publish({ site, fs, facts: facts() });
+    await new Promise((ok) => setTimeout(ok, 20));
+    await expect(s2.check(site, fs)).rejects.toMatchObject({ code: 'busy' });
+    release();
+    await pub;
+    expect((await s2.check(site, fs)).kind).toBe('starter_unchanged');
+  });
+
+  it('a site that went live is reported published even if saving the record fails', async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((l: unknown) => void lines.push(String(l)));
+    const broken = new MemoryStarterStore();
+    broken.put = async () => {
+      throw new Error('db down');
+    };
+    const s2 = new StarterSiteService({ renderer: r, core, drafter: new StarterDrafter({ renderer: r, ledger, provider: null, settings: { enabled: false, maxOutputTokens: 1, maxUsdPerDraft: 1, monthlyUsd: 1, timeoutMs: 1000, priceInPerMTok: 1, priceOutPerMTok: 1 } }), ledger, store: broken, lock: memoryServiceLock() });
+    const res = await s2.publish({ site, fs, facts: facts() });
+    spy.mockRestore();
+    expect(res.releaseNumber).toBe(1);
+    expect(lines.some((l) => l.includes('starter_state_save_failed'))).toBe(true);
   });
 });
 

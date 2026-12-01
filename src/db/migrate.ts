@@ -390,8 +390,11 @@ const MIGRATIONS: { id: string; sql: string }[] = [
         facts           jsonb,
         created_at      timestamptz NOT NULL DEFAULT now(),
         finished_at     timestamptz,
-        UNIQUE (service_id, staff)
+        -- Released: no longer counts as the service's draft (a failure that cost nothing, or an owner change);
+        -- its cost still counts toward the month.
+        released_at     timestamptz
       );
+      CREATE UNIQUE INDEX starter_drafts_one_per_service ON starter_drafts (service_id, staff) WHERE released_at IS NULL;
       CREATE INDEX starter_drafts_created ON starter_drafts (created_at);
       CREATE TABLE starter_sites (
         site_id         uuid PRIMARY KEY REFERENCES sites (id) ON DELETE CASCADE,

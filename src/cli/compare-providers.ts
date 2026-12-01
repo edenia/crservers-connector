@@ -1,12 +1,12 @@
 /**
  * Provider comparison for the starter-site AI draft (spec section 3): runs the same draft (prompt, schema,
  * sanitizer, validator) on the fictional sample orders in test/fixtures/starter/orders.json with each provider,
- * and writes the texts, rejections, tokens, cost and time for Xavier to score (Spanish with usted, English,
+ * and writes the texts, rejections, tokens, cost and time for a reviewer to score (Spanish with usted, English,
  * staying within the facts, cost). Developer tool: no database, nothing published.
  *
  * Keys come from the password manager at run time and only through the environment, never as arguments:
- *   STARTER_COMPARE_ANTHROPIC_KEY="$(dcli password <entry> -o console)" \
- *   STARTER_COMPARE_OPENAI_KEY="$(dcli password <entry> -o console)" \
+ *   STARTER_COMPARE_ANTHROPIC_KEY="$(<password manager command>)" \
+ *   STARTER_COMPARE_OPENAI_KEY="$(<password manager command>)" \
  *   pnpm starter:compare --anthropic-model claude-opus-5-5 --openai-model <model> \
  *     --anthropic-prices 4,20 --openai-prices <in>,<out> [--out ./compare-out] [--only s01,s14]
  * A provider without its key is skipped. Prices are USD per million tokens (input,output) for the cost column.

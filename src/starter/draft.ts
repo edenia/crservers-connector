@@ -108,8 +108,9 @@ export class StarterDrafter implements Drafter {
           if (e instanceof ProviderError) {
             inTok += e.inputTokens;
             outTok += e.outputTokens;
-            // Usage unknown (timeout, HTTP error): count this call at its worst case.
-            if (!e.inputTokens && !e.outputTokens) unknownCost += worstCaseUsd([req], s);
+            // An HTTP error answer is not billed. A timeout or a dropped connection may have been: count that call at
+            // its worst case.
+            if (!e.inputTokens && !e.outputTokens && !e.reason.startsWith('http_')) unknownCost += worstCaseUsd([req], s);
             errors.push(e.reason);
           } else {
             unknownCost += worstCaseUsd([req], s);
@@ -127,6 +128,8 @@ export class StarterDrafter implements Drafter {
     const langsDone = Object.keys(given).length;
     const outcome: DraftOutcome = langsDone === 0 ? 'failed' : langsDone < facts.languages.length || rejected > 0 ? 'partial' : 'ai';
     await this.d.ledger.finish(claim.id, { outcome, costUsd, inputTokens: inTok, outputTokens: outTok, slots: langsDone ? given : null, facts: langsDone ? { ...facts, ...(photo ? { photo } : {}) } : null });
+    // A draft that failed without costing anything (provider down, key refused) doesn't use up the service's draft.
+    if (outcome === 'failed' && costUsd === 0) await this.d.ledger.release(claim.id);
     log({ service_id: serviceId, staff, provider: provider.name, model: provider.model, input_tokens: inTok, output_tokens: outTok, cost_usd: costUsd, outcome, rejected, ...(errors.length ? { errors } : {}) });
 
     const warnAt = s.monthlyUsd * 0.8;

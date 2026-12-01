@@ -35,6 +35,6 @@ export async function createStarter(d: { cfg: Config; pool: Pool; core: DeployCo
   const renderer = await loadRenderer(d.cfg.STARTER_TEMPLATES_DIR || DEFAULT_TEMPLATES_DIR);
   const ledger = new PgDraftLedger(d.pool);
   const drafter = new StarterDrafter({ renderer, ledger, provider: makeProvider(d.cfg), settings: draftSettings(d.cfg), alert: budgetAlert(d.support) });
-  const deps: StarterDeps = { renderer, core: d.core, drafter, ledger, store: new PgStarterStore(d.pool), lock: pgServiceLock(d.pool), ...(d.audit ? { audit: d.audit } : {}) };
+  const deps: StarterDeps = { renderer, core: d.core, drafter, ledger, store: new PgStarterStore(d.pool), lock: pgServiceLock(d.cfg.DATABASE_URL), ...(d.audit ? { audit: d.audit } : {}) };
   return { renderer, service: new StarterSiteService(deps), deps };
 }

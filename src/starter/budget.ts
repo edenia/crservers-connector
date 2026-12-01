@@ -34,6 +34,8 @@ export interface DraftFinish {
 export interface DraftLedger {
   claim(input: { serviceId: number; staff: boolean; provider: string; model: string; reservedUsd: number; monthlyLimitUsd: number }): Promise<Claim>;
   finish(id: string, f: DraftFinish): Promise<void>;
+  /** The claim no longer counts as the service's draft (its cost still counts toward the month). */
+  release(id: string): Promise<void>;
   /** Cost this calendar month (UTC): finished drafts at their real cost, pending ones at their reservation. */
   monthSpend(): Promise<number>;
   get(serviceId: number, staff: boolean): Promise<StoredDraft | null>;
@@ -52,7 +54,7 @@ export class PgDraftLedger implements DraftLedger {
       await c.query('SELECT pg_advisory_xact_lock(727004)');
       // A claim left pending by a crash (pod restart mid-draft) is settled as failed at its reservation.
       await c.query(`UPDATE starter_drafts SET outcome = 'failed', cost_usd = reserved_usd, finished_at = now() WHERE outcome = 'pending' AND created_at < now() - interval '10 minutes'`);
-      const ex = (await c.query('SELECT outcome, slots, facts FROM starter_drafts WHERE service_id = $1 AND staff = $2', [i.serviceId, i.staff])).rows[0];
+      const ex = (await c.query('SELECT outcome, slots, facts FROM starter_drafts WHERE service_id = $1 AND staff = $2 AND released_at IS NULL', [i.serviceId, i.staff])).rows[0];
       if (ex) {
         await c.query('ROLLBACK');
         return { ok: false, reason: 'used', existing: { outcome: ex.outcome, slots: ex.slots, facts: ex.facts } };
@@ -81,22 +83,26 @@ export class PgDraftLedger implements DraftLedger {
     );
   }
 
+  async release(id: string): Promise<void> {
+    await this.pool.query('UPDATE starter_drafts SET released_at = now() WHERE id = $1', [id]);
+  }
+
   async monthSpend(): Promise<number> {
     return Number((await this.pool.query(`SELECT COALESCE(sum(COALESCE(cost_usd, reserved_usd)), 0) AS s FROM starter_drafts WHERE created_at >= ${MONTH}`)).rows[0].s);
   }
 
   async get(serviceId: number, staff: boolean): Promise<StoredDraft | null> {
-    const r = (await this.pool.query('SELECT outcome, slots, facts FROM starter_drafts WHERE service_id = $1 AND staff = $2', [serviceId, staff])).rows[0];
+    const r = (await this.pool.query('SELECT outcome, slots, facts FROM starter_drafts WHERE service_id = $1 AND staff = $2 AND released_at IS NULL', [serviceId, staff])).rows[0];
     return r ? { outcome: r.outcome, slots: r.slots, facts: r.facts } : null;
   }
 }
 
 /** In-memory ledger for tests and local runs. */
 export class MemoryDraftLedger implements DraftLedger {
-  readonly rows = new Map<string, { serviceId: number; staff: boolean; reservedUsd: number; at: Date; finish?: DraftFinish }>();
+  readonly rows = new Map<string, { serviceId: number; staff: boolean; reservedUsd: number; at: Date; finish?: DraftFinish; released?: boolean }>();
 
   async claim(i: { serviceId: number; staff: boolean; provider: string; model: string; reservedUsd: number; monthlyLimitUsd: number }): Promise<Claim> {
-    const ex = [...this.rows.values()].find((r) => r.serviceId === i.serviceId && r.staff === i.staff);
+    const ex = [...this.rows.values()].find((r) => r.serviceId === i.serviceId && r.staff === i.staff && !r.released);
     if (ex) return { ok: false, reason: 'used', existing: { outcome: ex.finish?.outcome ?? 'pending', slots: ex.finish?.slots ?? null, facts: ex.finish?.facts ?? null } };
     // No await between the check and the insert: parallel claims see each other, as under the Postgres lock.
     const spent = this.spend();
@@ -111,6 +117,11 @@ export class MemoryDraftLedger implements DraftLedger {
     if (r) r.finish = f;
   }
 
+  async release(id: string): Promise<void> {
+    const r = this.rows.get(id);
+    if (r) r.released = true;
+  }
+
   async monthSpend(): Promise<number> {
     return this.spend();
   }
@@ -122,7 +133,7 @@ export class MemoryDraftLedger implements DraftLedger {
   }
 
   async get(serviceId: number, staff: boolean): Promise<StoredDraft | null> {
-    const r = [...this.rows.values()].find((x) => x.serviceId === serviceId && x.staff === staff);
+    const r = [...this.rows.values()].find((x) => x.serviceId === serviceId && x.staff === staff && !x.released);
     return r ? { outcome: r.finish?.outcome ?? 'pending', slots: r.finish?.slots ?? null, facts: r.finish?.facts ?? null } : null;
   }
 }

@@ -14,7 +14,7 @@
     "description": "Comida casera costarricense: casados, gallo pinto y batidos naturales. Atendemos en el local y para llevar."
    },
    "contact": {
-    "whatsapp": "+50670000001"
+    "whatsapp": "+50600000001"
    },
    "location": {
     "area": "Grecia"
@@ -108,7 +108,7 @@
     "description": "Mantenimiento preventivo, frenos y suspensión para carros livianos."
    },
    "contact": {
-    "phone": "+50624000004"
+    "phone": "+50600100004"
    },
    "location": {
     "address": "300 m norte del parque",
@@ -162,7 +162,7 @@
     "description": "Odontología general y limpiezas para toda la familia."
    },
    "contact": {
-    "whatsapp": "+50670000006",
+    "whatsapp": "+50600000006",
     "email": "citas@sonrisa.example"
    },
    "location": {
@@ -216,7 +216,7 @@
     "description": "Surf lessons for beginners and intermediate surfers, boards included."
    },
    "contact": {
-    "whatsapp": "+50670000008"
+    "whatsapp": "+50600000008"
    },
    "location": {
     "area": "Tamarindo"
@@ -348,7 +348,7 @@
     "description": "Mountain and electric bikes by the day, with helmets and trail maps."
    },
    "contact": {
-    "phone": "+50624000013"
+    "phone": "+50600100013"
    },
    "location": {
     "area": "La Fortuna"
@@ -381,7 +381,7 @@
     "description": "Café de especialidad tostado en casa, repostería y desayunos."
    },
    "contact": {
-    "whatsapp": "+50670000014"
+    "whatsapp": "+50600000014"
    },
    "location": {
     "area": "Barva"
@@ -508,8 +508,8 @@
     "description": "Consulta general, vacunas y desparasitación para perros y gatos."
    },
    "contact": {
-    "phone": "+50624000018",
-    "whatsapp": "+50670000018"
+    "phone": "+50600100018",
+    "whatsapp": "+50600000018"
    },
    "location": {
     "area": "Tibás"
@@ -575,7 +575,7 @@
    "items": [
     {
      "name": "Canasta semanal",
-     "text": "<b>Oferta</b> llame al 8888-1234",
+     "text": "<b>Oferta</b> llame al 0099-1234",
      "price": "₡8 000"
     }
    ]

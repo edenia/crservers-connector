@@ -68,5 +68,5 @@ describe('starter site over FTP', () => {
 
     writeFileSync(join(root, '.htcrservers-guide.md'), 'Mis propias reglas');
     await expect(svc.publish({ site, fs, facts: checkFacts(r, base, DOMAIN) })).rejects.toMatchObject({ code: 'not_placeholder' });
-  });
+  }, 60_000); // three full publishes over FTP: CI runners need more than vitest's 5 s default
 });

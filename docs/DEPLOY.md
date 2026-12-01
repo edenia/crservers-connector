@@ -56,12 +56,12 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 
 ## Starter-site AI draft
 
-The starter-site endpoint works without any of this: with no key, every starter site gets plain substitution. The AI draft needs a provider key and, optionally, settings. Both live outside the deploy workflow, so they survive deploys and change without one. Xavier runs these steps; never paste the key in a chat, a ticket or a PR.
+The starter-site endpoint works without any of this: with no key, every starter site gets plain substitution. The AI draft needs a provider key and, optionally, settings. Both live outside the deploy workflow, so they survive deploys and change without one. The operator who holds the provider account runs these steps; never paste the key in a chat, a ticket or a PR.
 
-**1. The key** (Kubernetes secret `connector-starter-ai`, key `STARTER_AI_KEY`), from Dashlane, without the value touching the terminal history or the screen:
+**1. The key** (Kubernetes secret `connector-starter-ai`, key `STARTER_AI_KEY`), from the password manager, without the value touching the terminal history or the screen:
 
 ```bash
-dcli password "<Dashlane entry of the provider key>" -o console | tr -d '\n' | kubectl -n crservers-connector create secret generic connector-starter-ai --from-file=STARTER_AI_KEY=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -
+<password manager command that prints the key> | tr -d '\n' | kubectl -n crservers-connector create secret generic connector-starter-ai --from-file=STARTER_AI_KEY=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 Check it exists without showing it: `kubectl -n crservers-connector get secret connector-starter-ai -o jsonpath='{.data.STARTER_AI_KEY}' | wc -c` (non-zero). Use the staging namespace first. Use the provider's no-training and no-retention settings on that key's project or workspace.

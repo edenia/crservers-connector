@@ -58,7 +58,7 @@ describe('checkText (nothing invented)', () => {
     ['Más de 20 años restaurando muebles', 'number'],
     ['Restauramos muebles desde 1998', 'number'],
     ['Escríbanos a ventas@otro.example', 'email'],
-    ['Llame al +506 8888 1234', 'phone'],
+    ['Llame al +506 0099 1234', 'phone'],
     ['Visite tallerlosrobles.example para más', 'url'],
     ['Visite evil.com para más', 'url'],
     ['Atendido por Juan Pérez en Santa Ana', 'name'],
@@ -79,7 +79,7 @@ describe('checkText (nothing invented)', () => {
   it('does not take two prices of the facts for a phone', () => {
     const idx = indexFacts({ business: { name: 'X' }, items: [{ name: 'a', price: '₡4 500' }, { name: 'b', price: '₡8 000' }] });
     expect(checkText('Precios: 4 500 - 8 000', idx)).toBeNull();
-    expect(checkText('Llame al 8800 4500', idx)).toBe('phone');
+    expect(checkText('Llame al 0098 4500', idx)).toBe('phone');
   });
 
   it('accepts title-case English headings, still checking numbers and addresses', () => {

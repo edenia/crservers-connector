@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import pg, { type Pool } from 'pg';
 import { DeployError, sha256, type DeployCore } from '../deploy/core.js';
 import { SITE_GUIDE, SITE_GUIDE_MAX_BYTES } from '../deploy/paths.js';
 import type { SiteFs } from '../deploy/sitefs.js';
@@ -74,7 +74,8 @@ export class PgStarterStore implements StarterStore {
 
   async forgetService(serviceId: number): Promise<void> {
     await this.pool.query('DELETE FROM starter_sites WHERE service_id = $1', [serviceId]);
-    await this.pool.query('UPDATE starter_drafts SET slots = NULL, facts = NULL WHERE service_id = $1', [serviceId]);
+    // The texts go; the client draft is released so a new owner can get one (its cost stays in the month).
+    await this.pool.query('UPDATE starter_drafts SET slots = NULL, facts = NULL, released_at = COALESCE(released_at, CASE WHEN staff THEN released_at ELSE now() END) WHERE service_id = $1', [serviceId]);
   }
 }
 
@@ -94,19 +95,28 @@ export class MemoryStarterStore implements StarterStore {
 /** One starter publish per service at a time. */
 export type ServiceLock = <T>(serviceId: number, fn: () => Promise<T>) => Promise<T>;
 
-export function pgServiceLock(pool: Pool): ServiceLock {
+/** Starter publishes running at once in this process; more answer `busy` (the client area retries). */
+export const MAX_CONCURRENT_STARTER = 3;
+
+/**
+ * Advisory lock per service on its own connection, never one of the app pool's: a publish holds the lock for
+ * up to the draft time and also needs pool connections, so holding pool connections for locks could starve
+ * every MCP tool. At most MAX_CONCURRENT_STARTER at once.
+ */
+export function pgServiceLock(connectionString: string, max = MAX_CONCURRENT_STARTER): ServiceLock {
+  let running = 0;
   return async (serviceId, fn) => {
-    const c = await pool.connect();
+    if (running >= max) throw new StarterError('busy', 'Too many starter sites are being published right now; try again in a minute');
+    running++;
+    const c = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000 });
     try {
+      await c.connect();
       const got = (await c.query('SELECT pg_try_advisory_lock(727005, $1) AS ok', [serviceId])).rows[0].ok;
       if (!got) throw new StarterError('busy', 'Another starter publish for this service is running');
-      try {
-        return await fn();
-      } finally {
-        await c.query('SELECT pg_advisory_unlock(727005, $1)', [serviceId]).catch(() => undefined);
-      }
+      return await fn(); // closing the connection below releases the lock
     } finally {
-      c.release();
+      running--;
+      await c.end().catch(() => undefined);
     }
   };
 }
@@ -132,6 +142,14 @@ export interface StarterDeps {
   store: StarterStore;
   lock: ServiceLock;
   audit?: { add(siteId: string, clientId: string, action: string, detail?: Record<string, unknown>): Promise<void> };
+}
+
+export interface Classified {
+  kind: 'placeholder' | 'starter_unchanged' | 'changed';
+  state: StarterState | null;
+  live: Set<string>;
+  /** sha256 of every page file (and the guide) as read for the check. */
+  hashes: Map<string, string>;
 }
 
 export interface StarterResult {
@@ -173,13 +191,16 @@ export class StarterSiteService {
    * Publishes (or re-publishes) the starter site of `site`. `staff` marks a staff draft (paid setup); `given`
    * replaces the draft with texts staff reviewed (CLI). Throws StarterError.
    */
+  // The owner's "approve every publish" setting is for assistants' publishes; this one is the owner's own action in
+  // the client area (or staff's, after talking to the client), so it publishes directly. Undo works as usual.
   async publish(input: { site: Site; fs: SiteFs; facts: Facts; staff?: boolean; given?: GivenSlots }): Promise<StarterResult> {
     const { site, fs } = input;
     let facts = input.facts;
     if (site.status !== 'active') throw new StarterError('site_frozen', 'Publishing is paused for this service');
     return this.d.lock(site.serviceId, async () => {
       const tpl = this.d.renderer.loadTemplate(facts.template);
-      const { kind, state, live } = await this.classify(site, fs);
+      const checked = await this.classify(site, fs);
+      const { kind, state, live } = checked;
       if (kind === 'changed') {
         throw new StarterError('not_placeholder', 'The site has files that are not the hosting placeholder, and it changed since its starter release');
       }
@@ -224,9 +245,17 @@ export class StarterSiteService {
       if (guide && guide.length > SITE_GUIDE_MAX_BYTES) throw new StarterError('publish_failed', 'The rendered site guide is over the guide size limit');
       const stale = mode === 'update' && state ? Object.keys(state.files).filter((p) => !files.has(p) && live.has(p)) : [];
 
+      // The draft can take up to the AI timeout: the client (or their assistant, or FTP) may have changed the site
+      // meanwhile. Look again, refuse if anything changed, and base every write on what was checked, so a change
+      // after this point is a conflict at publish instead of being overwritten.
+      const again = await this.classify(site, fs);
+      if (again.kind !== kind || again.hashes.size !== checked.hashes.size || [...again.hashes].some(([p, h]) => checked.hashes.get(p) !== h)) {
+        throw new StarterError('not_placeholder', 'The site changed while the starter site was being prepared');
+      }
+
       const draft = await this.d.core.startDraft(site.id, fs, STARTER_RELEASE_BY);
       try {
-        const wrote = await this.d.core.writeFiles(draft.id, site.id, fs, [...files].map(([path, content]) => ({ path, content })), STARTER_DRAFT_BY);
+        const wrote = await this.d.core.writeFiles(draft.id, site.id, fs, [...files].map(([path, content]) => ({ path, content, baseHash: again.hashes.get(path) ?? '' })), STARTER_DRAFT_BY);
         const bad = wrote.filter((w) => !w.ok);
         if (bad.length) throw new StarterError('publish_failed', `Rendered files refused: ${bad.slice(0, 5).map((w) => `${w.path} (${w.error})`).join(', ')}`);
         if (stale.length) {
@@ -236,7 +265,9 @@ export class StarterSiteService {
         const pv = await this.d.core.preview(draft.id, site.id, fs);
         if (pv.conflicts.length) throw new StarterError('publish_failed', 'The site changed while publishing; try again');
         const release = await this.d.core.publish(draft.id, site.id, fs, STARTER_RELEASE_BY, undefined, site.protectedDirs);
-        await this.d.store.put({
+        // The site is live from here: bookkeeping failures are logged and retried once, never reported as a
+        // failed publish (the client would see an error for a site that is up).
+        const record: StarterState = {
           siteId: site.id,
           serviceId: site.serviceId,
           template: facts.template,
@@ -245,8 +276,11 @@ export class StarterSiteService {
           files: Object.fromEntries([...files].map(([p, b]) => [p, sha256(b)])),
           releaseId: release.id,
           releaseNumber: release.number,
-        });
-        await this.d.audit?.add(site.id, input.staff ? STARTER_DRAFT_BY : 'owner', 'starter_site', { release: release.number, template: facts.template, template_version: tpl.manifest.version, languages: facts.languages, draft: usedAi ? 'ai' : 'plain', mode, staff: Boolean(input.staff) });
+        };
+        await this.d.store.put(record).catch(() => this.d.store.put(record)).catch((e: Error) => bookkeepingFailed('starter_state_save_failed', site.serviceId, e));
+        await this.d.audit
+          ?.add(site.id, input.staff ? STARTER_DRAFT_BY : 'owner', 'starter_site', { release: release.number, template: facts.template, template_version: tpl.manifest.version, languages: facts.languages, draft: usedAi ? 'ai' : 'plain', mode, staff: Boolean(input.staff) })
+          .catch((e: Error) => bookkeepingFailed('starter_audit_failed', site.serviceId, e));
         return { releaseId: release.id, releaseNumber: release.number, draft: usedAi ? 'ai' : 'plain', draftOutcome: outcome, url: `https://${site.domain}/`, mode, languages: facts.languages };
       } catch (e) {
         await this.d.core.discardDraft(draft.id, site.id).catch(() => undefined);
@@ -257,29 +291,40 @@ export class StarterSiteService {
     });
   }
 
+  /** `classify` under the service's lock (the client area's `check`): `busy` while a starter publish runs. */
+  async check(site: Site, fs: SiteFs): Promise<Classified> {
+    return this.d.lock(site.serviceId, () => this.classify(site, fs));
+  }
+
   /**
    * What the site holds now (the client area's `check`, and the gate of every publish):
    * placeholder (only untouched placeholder files, or nothing), starter_unchanged (exactly the last starter
    * publish), or changed (anything else).
    */
-  async classify(site: Site, fs: SiteFs): Promise<{ kind: 'placeholder' | 'starter_unchanged' | 'changed'; state: StarterState | null; live: Set<string> }> {
+  async classify(site: Site, fs: SiteFs): Promise<Classified> {
     const state = await this.d.store.get(site.id);
     const live = await liveFiles(fs, site.protectedDirs);
-    if (state && (await this.unchangedSinceStarter(site, fs, live, state))) return { kind: 'starter_unchanged', state, live };
-    if (await placeholderOnly(fs, live)) return { kind: 'placeholder', state, live };
-    return { kind: 'changed', state, live };
+    // Every page file is read once: its hash is what the publish later bases its writes on (overwrite guard).
+    const data = new Map<string, Buffer>();
+    for (const p of live) data.set(p, await fs.read(p));
+    const hashes = new Map([...data].map(([p, b]) => [p, sha256(b)]));
+    if (state && (await this.unchangedSinceStarter(site, data, state))) return { kind: 'starter_unchanged', state, live, hashes };
+    if (placeholderOnly(data)) return { kind: 'placeholder', state, live, hashes };
+    return { kind: 'changed', state, live, hashes };
   }
 
   /** The newest release is the starter one, and every page file (and the guide) is exactly what it wrote. */
-  private async unchangedSinceStarter(site: Site, fs: SiteFs, live: Set<string>, state: StarterState): Promise<boolean> {
+  private async unchangedSinceStarter(site: Site, data: Map<string, Buffer>, state: StarterState): Promise<boolean> {
     const latest = (await this.d.core.listReleases(site.id))[0];
     if (!latest || latest.id !== state.releaseId) return false;
     const want = Object.keys(state.files).filter((p) => !isHidden(p) || p === SITE_GUIDE);
-    if (!want.every((p) => live.has(p))) return false;
-    for (const p of want) if (sha256(await fs.read(p)) !== state.files[p]) return false;
+    for (const p of want) {
+      const b = data.get(p);
+      if (!b || sha256(b) !== state.files[p]) return false;
+    }
     // Anything else must be an untouched placeholder file: the core's cleanup skips a site that has other sites'
     // folders in it, so those can stay next to the starter site.
-    for (const p of live) if (!(p in state.files) && (p === SITE_GUIDE || !isSkeletonPath(p) || !matchesSkeleton(p, await fs.read(p)))) return false;
+    for (const [p, b] of data) if (!(p in state.files) && (p === SITE_GUIDE || !isSkeletonPath(p) || !matchesSkeleton(p, b))) return false;
     return true;
   }
 }
@@ -295,11 +340,8 @@ async function liveFiles(fs: SiteFs, protectedDirs: string[]): Promise<Set<strin
 }
 
 /** Only the hosting placeholder files (exact content), or nothing. A site guide means someone set the site up. */
-async function placeholderOnly(fs: SiteFs, live: Set<string>): Promise<boolean> {
-  for (const p of live) {
-    if (p === SITE_GUIDE || !isSkeletonPath(p)) return false;
-    if (!matchesSkeleton(p, await fs.read(p))) return false;
-  }
+function placeholderOnly(data: Map<string, Buffer>): boolean {
+  for (const [p, b] of data) if (p === SITE_GUIDE || !isSkeletonPath(p) || !matchesSkeleton(p, b)) return false;
   return true;
 }
 
@@ -350,4 +392,8 @@ function sanitizeGiven(given: GivenSlots): GivenSlots {
     out[lang] = t;
   }
   return out;
+}
+
+function bookkeepingFailed(event: string, serviceId: number, e: Error): void {
+  console.error(JSON.stringify({ t: new Date().toISOString(), event, service_id: serviceId, error: e.message.slice(0, 200) }));
 }

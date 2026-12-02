@@ -18,6 +18,17 @@ describe('starter settings', () => {
     expect(draftsOffReason({ ...full, STARTER_AI_DRAFTS: 'off' })).toBe('switched off');
   });
 
+  it('chat helpers need the draft settings plus their own per-service cap, and have their own switch', async () => {
+    const { helpersOffReason } = await import('../src/starter/setup.js');
+    const draftReady = { ...BASE, STARTER_AI_KEY: 'k', STARTER_AI_MODEL: 'm', STARTER_AI_PRICE_INPUT_PER_MTOK: '2', STARTER_AI_PRICE_OUTPUT_PER_MTOK: '10', STARTER_AI_MAX_USD_PER_DRAFT: '0.5', STARTER_AI_MONTHLY_USD: '10' };
+    expect(helpersOffReason(loadConfig(BASE))).toMatch(/^not configured: STARTER_AI_KEY/);
+    expect(helpersOffReason(loadConfig(draftReady))).toBe('not configured: STARTER_AI_HELPER_MAX_CALLS, STARTER_AI_HELPER_MAX_USD');
+    const ready = { ...draftReady, STARTER_AI_HELPER_MAX_CALLS: '5', STARTER_AI_HELPER_MAX_USD: '0.05' };
+    expect(helpersOffReason(loadConfig(ready))).toBeNull();
+    expect(helpersOffReason(loadConfig({ ...ready, STARTER_AI_HELPERS: 'OFF' }))).toBe('helpers switched off');
+    expect(helpersOffReason(loadConfig({ ...ready, STARTER_AI_DRAFTS: 'off' }))).toBe('switched off');
+  });
+
   it('accepts the kill switch in any case', () => {
     expect(loadConfig({ ...BASE, STARTER_AI_DRAFTS: ' OFF ' }).STARTER_AI_DRAFTS).toBe('off');
   });

@@ -17,7 +17,7 @@ import { ApprovalService } from './approvals/approvals.js';
 import { UploadService } from './upload/upload.js';
 import { FeedbackService, scheduleFeedbackRetry } from './feedback/feedback.js';
 import { SiteRepo } from './sites.js';
-import { createStarter, draftsOffReason } from './starter/setup.js';
+import { createStarter, draftsOffReason, helpersOffReason } from './starter/setup.js';
 import { PgStarterStore } from './starter/site.js';
 
 const cfg = loadConfig();
@@ -63,12 +63,12 @@ const starter = await createStarter({ cfg, pool, core, support, audit }).catch((
   console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_disabled', error: e.message.slice(0, 200) }));
   return null;
 });
-if (starter) console.log(`starter sites: templates ${starter.renderer.pinned} (${starter.renderer.available().join(', ')}); AI drafts ${draftsOffReason(cfg) === null ? `on (${cfg.STARTER_AI_PROVIDER} ${cfg.STARTER_AI_MODEL})` : `off (${draftsOffReason(cfg)})`}`);
+if (starter) console.log(`starter sites: templates ${starter.renderer.pinned} (${starter.renderer.available().join(', ')}); AI drafts ${draftsOffReason(cfg) === null ? `on (${cfg.STARTER_AI_PROVIDER} ${cfg.STARTER_AI_MODEL})` : `off (${draftsOffReason(cfg)})`}; chat helpers ${helpersOffReason(cfg) === null ? 'on' : `off (${helpersOffReason(cfg)})`}`);
 const starterStore = new PgStarterStore(pool);
 const app = createApp({
   provider, issuer: cfg.PUBLIC_URL, mcpUrl: cfg.mcpUrl, mcp, preview, approvals, uploads, clientApi, openaiAppsChallenge: cfg.OPENAI_APPS_CHALLENGE,
   events: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), forgetStarter: (id) => starterStore.forgetService(id) },
-  ...(starter ? { starter: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), renderer: starter.renderer, service: starter.service, openFs, support } } : {}),
+  ...(starter ? { starter: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), renderer: starter.renderer, service: starter.service, helpers: starter.helpers, openFs, support } } : {}),
 });
 const server = app.listen(cfg.PORT, () => console.log(`crservers-connector listening on :${cfg.PORT} (${cfg.PUBLIC_URL})`));
 

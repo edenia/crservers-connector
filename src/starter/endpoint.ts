@@ -4,6 +4,7 @@ import { openSiteSetup, verifySigned } from '../auth/sitesetup.js';
 import type { SupportLog } from '../db/support.js';
 import type { SiteFs } from '../deploy/sitefs.js';
 import type { SiteKind, SiteRepo } from '../sites.js';
+import { HELPER_INPUT_MAX, type StarterHelpers } from './helpers.js';
 import { checkFacts, StarterError, type StarterSiteService } from './site.js';
 import type { Renderer } from './templates.js';
 
@@ -14,6 +15,10 @@ import type { Renderer } from './templates.js';
  *
  * Body: { at, nonce, service_id, client_id?, action?: "publish" (default) | "check", facts: {…facts v1…} (publish),
  *         registration: { account_id?, domain, kind?, protected_dirs?, site_setup? } }  (one ClientAreaSite entry)
+ * suggest: { lang, text, name, area? } → { ok: true, description: string | null, outcome }   (chat intake, no site access)
+ * parse:   { lang, field: "hours" | "address", text } → { ok: true, hours? | location?, outcome }
+ *   outcome "ai" when a field came back; otherwise null/absent fields and the reason (off, service_cap, monthly_limit,
+ *   rejected, failed): the client area continues without the helper.
  * check: { ok: true, state: "placeholder" | "starter_unchanged" | "changed" | "unknown", frozen?, and for
  *          starter_unchanged release_id, release_number, url, template, draft, languages, photo? }. No draft, no publish.
  *   registration carries what the consent exchange carries today: the domain, its layout, and (first time) the
@@ -30,6 +35,8 @@ export interface StarterEndpointDeps {
   service: StarterSiteService;
   openFs: (siteId: string) => Promise<SiteFs>;
   support?: Pick<SupportLog, 'record'>;
+  /** Chat-intake helpers (spec decision 19); without them suggest/parse answer 404. */
+  helpers?: StarterHelpers;
 }
 
 /** Body size limit: facts (a few KB) plus the sealed deploy user. */
@@ -55,12 +62,29 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
       (reg.site_setup !== undefined && typeof reg.site_setup !== 'string') ||
       // registration is one ClientAreaSite entry of the consent exchange: its account_id is the service.
       (reg.account_id !== undefined && Number(reg.account_id) !== serviceId) ||
-      (action !== 'publish' && action !== 'check')
+      !['publish', 'check', 'suggest', 'parse'].includes(String(action))
     ) {
-      return void res.status(400).json({ ok: false, error: 'bad_request', detail: 'service_id, registration.domain (and registration.account_id = service_id when sent) are required; action is publish or check' });
+      return void res.status(400).json({ ok: false, error: 'bad_request', detail: 'service_id, registration.domain (and registration.account_id = service_id when sent) are required; action is publish, check, suggest or parse' });
     }
     const fresh = await d.pool.query('INSERT INTO client_area_events (nonce, service_id, event) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [j.nonce, serviceId, 'starter_site']);
     if (fresh.rowCount === 0) return void res.status(409).json({ ok: false, error: 'replay' });
+
+    // Chat-intake helpers: no site access at all, only one free answer in and a fact field out (helpers.ts).
+    if (action === 'suggest' || action === 'parse') {
+      const lang = j.lang === 'en' ? 'en' : j.lang === 'es' ? 'es' : null;
+      const text = typeof j.text === 'string' && j.text.length <= 4 * HELPER_INPUT_MAX ? j.text : null;
+      const field = j.field === 'hours' || j.field === 'address' ? j.field : null;
+      const name = typeof j.name === 'string' ? j.name : '';
+      if (!d.helpers || !lang || text === null || (action === 'parse' && !field) || (action === 'suggest' && !name.trim())) {
+        return void res.status(d.helpers ? 400 : 404).json({ ok: false, error: 'bad_request', detail: 'suggest needs lang, text and name; parse needs lang, text and field (hours or address)' });
+      }
+      if (action === 'suggest') {
+        const r = await d.helpers.suggest({ serviceId, lang, text, name, ...(typeof j.area === 'string' ? { area: j.area } : {}) });
+        return void res.json({ ok: true, description: r.description, outcome: r.outcome });
+      }
+      const r = await d.helpers.parse({ serviceId, lang, field: field!, text });
+      return void res.json({ ok: true, ...(r.hours ? { hours: r.hours } : {}), ...(r.location ? { location: r.location } : {}), outcome: r.outcome });
+    }
 
     const fail = (code: string, detail: string, siteIds: string[] = []) => {
       log({ service_id: serviceId, ok: false, error: code });

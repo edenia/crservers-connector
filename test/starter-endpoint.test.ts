@@ -11,6 +11,7 @@ import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../src/de
 import type { Site } from '../src/sites.js';
 import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { StarterDrafter } from '../src/starter/draft.js';
+import { StarterHelpers } from '../src/starter/helpers.js';
 import { starterSiteEndpoint, STARTER_BODY_LIMIT } from '../src/starter/endpoint.js';
 import { MemoryStarterStore, memoryServiceLock, StarterSiteService } from '../src/starter/site.js';
 import { loadRenderer, type Renderer } from '../src/starter/templates.js';
@@ -65,7 +66,18 @@ beforeAll(async () => {
       return { rowCount: 1, rows: [] };
     },
   };
-  const handler = starterSiteEndpoint({ pool: pool as never, sites: sites as never, reqKey: KEY, renderer: r, service, openFs: async () => fs, support: { record: (e) => void support.push(e) } });
+  // Helpers with a stub provider: answers hours or a description depending on the request.
+  const helperProvider = {
+    name: 'openai' as const,
+    model: 'test-model',
+    call: async (q: { schema: { properties: Record<string, unknown> } }) => ({
+      json: 'hours' in q.schema.properties ? { hours: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], open: '08:00', close: '17:00' }] } : { description: 'Reparamos muebles de madera.' },
+      inputTokens: 100,
+      outputTokens: 20,
+    }),
+  };
+  const helpers = new StarterHelpers({ renderer: r, ledger, provider: helperProvider as never, settings: { enabled: true, maxOutputTokens: 500, timeoutMs: 2000, maxCallsPerService: 3, maxUsdPerService: 0.5, monthlyUsd: 10, priceInPerMTok: 2, priceOutPerMTok: 10 } });
+  const handler = starterSiteEndpoint({ pool: pool as never, sites: sites as never, reqKey: KEY, renderer: r, service, helpers, openFs: async () => fs, support: { record: (e) => void support.push(e) } });
   const app = express();
   app.post('/client-area/starter-site', express.raw({ type: 'application/json', limit: STARTER_BODY_LIMIT }), (req, res, next) => void handler(req, res).catch(next));
   server = app.listen(0);
@@ -157,6 +169,21 @@ describe('POST /client-area/starter-site', () => {
   it('refuses a registration for another service and an unknown action', async () => {
     expect((await call({ service_id: 31, action: 'check', registration: { account_id: 99, domain: DOMAIN } })).status).toBe(400);
     expect((await call({ service_id: 31, action: 'delete', registration: { domain: DOMAIN } })).status).toBe(400);
+  });
+
+  it('suggest and parse: one free answer in, a fact field out, no site access', async () => {
+    const reg = { account_id: 50, domain: DOMAIN };
+    const s = await call({ service_id: 50, action: 'suggest', lang: 'es', text: 'Reparamos muebles de madera viejos.', name: 'Taller', registration: reg });
+    expect(s.json).toEqual({ ok: true, description: 'Reparamos muebles de madera.', outcome: 'ai' });
+    const p = await call({ service_id: 50, action: 'parse', lang: 'es', field: 'hours', text: 'lunes a viernes de 8 a 5', registration: reg });
+    expect(p.json).toEqual({ ok: true, hours: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], open: '08:00', close: '17:00' }], outcome: 'ai' });
+    // Third call reaches the per-service cap: the client area continues without the helper.
+    const capped = await call({ service_id: 50, action: 'parse', lang: 'es', field: 'hours', text: 'lunes de 8 a 5', registration: reg });
+    expect(capped.json).toMatchObject({ ok: true, outcome: 'ai' });
+    expect((await call({ service_id: 50, action: 'parse', lang: 'es', field: 'hours', text: 'x', registration: reg })).json).toEqual({ ok: true, outcome: 'service_cap' });
+    expect((await call({ service_id: 50, action: 'parse', lang: 'fr', field: 'hours', text: 'x', registration: reg })).status).toBe(400);
+    expect((await call({ service_id: 50, action: 'parse', lang: 'es', field: 'menu', text: 'x', registration: reg })).status).toBe(400);
+    expect((await call({ service_id: 50, action: 'suggest', lang: 'es', text: 'x', registration: reg })).status).toBe(400);
   });
 
   it('refuses a missing domain or service', async () => {

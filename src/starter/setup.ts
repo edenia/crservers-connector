@@ -4,6 +4,7 @@ import type { SupportLog } from '../db/support.js';
 import type { DeployCore } from '../deploy/core.js';
 import { PgDraftLedger } from './budget.js';
 import { StarterDrafter, type BudgetAlert, type DraftSettings } from './draft.js';
+import { StarterHelpers, type HelperSettings } from './helpers.js';
 import { makeProvider } from './providers.js';
 import { PgStarterStore, pgServiceLock, StarterSiteService, type StarterDeps } from './site.js';
 import { DEFAULT_TEMPLATES_DIR, loadRenderer, type Renderer } from './templates.js';
@@ -20,6 +21,28 @@ export function draftsOffReason(cfg: Config): string | null {
     !(cfg.STARTER_AI_MONTHLY_USD > 0) && 'STARTER_AI_MONTHLY_USD',
   ].filter(Boolean);
   return missing.length ? `not configured: ${missing.join(', ')}` : null;
+}
+
+/** Why the chat-intake helpers are off, or null when they may run. */
+export function helpersOffReason(cfg: Config): string | null {
+  const draft = draftsOffReason(cfg);
+  if (draft) return draft;
+  if (cfg.STARTER_AI_HELPERS !== 'on') return 'helpers switched off';
+  const missing = [!(cfg.STARTER_AI_HELPER_MAX_CALLS > 0) && 'STARTER_AI_HELPER_MAX_CALLS', !(cfg.STARTER_AI_HELPER_MAX_USD > 0) && 'STARTER_AI_HELPER_MAX_USD'].filter(Boolean);
+  return missing.length ? `not configured: ${missing.join(', ')}` : null;
+}
+
+export function helperSettings(cfg: Config): HelperSettings {
+  return {
+    enabled: helpersOffReason(cfg) === null,
+    maxOutputTokens: cfg.STARTER_AI_HELPER_MAX_OUTPUT_TOKENS,
+    timeoutMs: cfg.STARTER_AI_HELPER_TIMEOUT_MS,
+    maxCallsPerService: cfg.STARTER_AI_HELPER_MAX_CALLS,
+    maxUsdPerService: cfg.STARTER_AI_HELPER_MAX_USD,
+    monthlyUsd: cfg.STARTER_AI_MONTHLY_USD,
+    priceInPerMTok: cfg.STARTER_AI_PRICE_INPUT_PER_MTOK,
+    priceOutPerMTok: cfg.STARTER_AI_PRICE_OUTPUT_PER_MTOK,
+  };
 }
 
 export function draftSettings(cfg: Config): DraftSettings {
@@ -45,10 +68,12 @@ export function budgetAlert(support?: Pick<SupportLog, 'record'>): BudgetAlert {
   };
 }
 
-export async function createStarter(d: { cfg: Config; pool: Pool; core: DeployCore; support?: SupportLog; audit?: StarterDeps['audit'] }): Promise<{ renderer: Renderer; service: StarterSiteService; deps: StarterDeps }> {
+export async function createStarter(d: { cfg: Config; pool: Pool; core: DeployCore; support?: SupportLog; audit?: StarterDeps['audit'] }): Promise<{ renderer: Renderer; service: StarterSiteService; deps: StarterDeps; helpers: StarterHelpers }> {
   const renderer = await loadRenderer(d.cfg.STARTER_TEMPLATES_DIR || DEFAULT_TEMPLATES_DIR);
   const ledger = new PgDraftLedger(d.pool);
-  const drafter = new StarterDrafter({ renderer, ledger, provider: makeProvider(d.cfg), settings: draftSettings(d.cfg), alert: budgetAlert(d.support) });
+  const provider = makeProvider(d.cfg);
+  const drafter = new StarterDrafter({ renderer, ledger, provider, settings: draftSettings(d.cfg), alert: budgetAlert(d.support) });
+  const helpers = new StarterHelpers({ renderer, ledger, provider, settings: helperSettings(d.cfg), alert: budgetAlert(d.support) });
   const deps: StarterDeps = { renderer, core: d.core, drafter, ledger, store: new PgStarterStore(d.pool), lock: pgServiceLock(d.cfg.DATABASE_URL, d.pool), ...(d.audit ? { audit: d.audit } : {}) };
-  return { renderer, service: new StarterSiteService(deps), deps };
+  return { renderer, service: new StarterSiteService(deps), deps, helpers };
 }

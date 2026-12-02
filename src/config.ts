@@ -54,6 +54,16 @@ const starterSchema = z.object({
   /** Monthly limit (calendar month, UTC): alert at 80 %, drafts stop at 100 %. */
   STARTER_AI_MONTHLY_USD: z.coerce.number().nonnegative().default(0),
   STARTER_AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(20000),
+  /**
+   * Chat-intake helpers (suggest a description, parse free-text hours or address). Also need everything the draft
+   * needs (key, model, prices, monthly limit). STARTER_AI_HELPERS=off stops only the helpers. The per-service cap
+   * (calls and dollars, all time) has no default: 0 = helpers off.
+   */
+  STARTER_AI_HELPERS: z.preprocess((v) => (typeof v === 'string' ? v.trim().toLowerCase() : v), z.enum(['on', 'off'])).default('on'),
+  STARTER_AI_HELPER_MAX_CALLS: z.coerce.number().int().nonnegative().default(0),
+  STARTER_AI_HELPER_MAX_USD: z.coerce.number().nonnegative().default(0),
+  STARTER_AI_HELPER_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(200).max(8000).default(1500),
+  STARTER_AI_HELPER_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
   /** Bundled templates (vendor/site-templates, pinned by scripts/vendor-templates.sh). */
   STARTER_TEMPLATES_DIR: z.string().trim().default(''),
 });

@@ -58,7 +58,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 
 The starter-site endpoint works without any of this: with no key, or with the AI settings incomplete, every starter site gets plain substitution. The AI draft needs a provider key (Kubernetes secret, `STARTER_AI_KEY`) and its settings (ConfigMap, `STARTER_AI_*`: provider, model, the model's token prices, the per-draft cap and the monthly limit). Both live outside the deploy workflow (`k8s/app.yml` references them as optional), so they survive deploys and change without one; a restart picks them up. The values and the steps to set them are in the operations runbook in the private docs repository, not here.
 
-Drafts run only when every one of these is set: key, model, both prices, the per-draft cap and the monthly limit (`src/config.ts`). `STARTER_AI_DRAFTS=off` is the kill switch. The start-up log line says `AI drafts on (<provider> <model>)` or `off` and why.
+Drafts run only when every one of these is set: key, model, both prices, the per-draft cap and the monthly limit (`src/config.ts`). `STARTER_AI_DRAFTS=off` is the kill switch. The chat-intake helpers also need a per-service cap (`STARTER_AI_HELPER_MAX_CALLS`, `STARTER_AI_HELPER_MAX_USD`); `STARTER_AI_HELPERS=off` stops only them. The start-up log line says whether AI drafts and chat helpers are on, and why not.
 
 **Monthly limit alert:** a `starter_budget` warning line in the connector log and a `starter_budget` support record (`SELECT at, ok, error FROM support_events WHERE kind = 'starter_budget' ORDER BY at DESC`). Spend this month: `SELECT sum(COALESCE(cost_usd, reserved_usd)) FROM starter_drafts WHERE created_at >= date_trunc('month', now())`.
 

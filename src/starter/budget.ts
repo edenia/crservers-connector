@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
+import { inServiceTx } from './servicetx.js';
 import type { Facts, GivenSlots } from './templates.js';
 
 /**
@@ -77,7 +78,9 @@ export class PgDraftLedger implements DraftLedger {
   }
 
   async finish(id: string, f: DraftFinish): Promise<void> {
-    await this.pool.query(
+    const serviceId = (await this.pool.query('SELECT service_id FROM starter_drafts WHERE id = $1', [id])).rows[0]?.service_id;
+    if (serviceId === undefined) return;
+    await inServiceTx(this.pool, serviceId, (c) => c.query(
       // Texts and facts are kept only while the service's site is active: a terminate (which freezes the site and
       // then forgets) during an in-flight draft must not be undone by this write. Cost and outcome always count.
       `UPDATE starter_drafts d SET outcome = $2, cost_usd = $3, input_tokens = $4, output_tokens = $5,
@@ -85,7 +88,7 @@ export class PgDraftLedger implements DraftLedger {
        FROM (SELECT EXISTS (SELECT 1 FROM starter_drafts x JOIN sites s ON s.service_id = x.service_id WHERE x.id = $1 AND s.status = 'active') AS ok) live
        WHERE d.id = $1`,
       [id, f.outcome, f.costUsd, f.inputTokens, f.outputTokens, f.slots ? JSON.stringify(f.slots) : null, f.slots && f.facts ? JSON.stringify(f.facts) : null],
-    );
+    ));
   }
 
   async release(id: string): Promise<void> {

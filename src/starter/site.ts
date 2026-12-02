@@ -7,6 +7,7 @@ import type { Site } from '../sites.js';
 import type { DraftLedger } from './budget.js';
 import { factsForDraft, shownSlots } from './prompt.js';
 import { stripMarkup } from './sanitize.js';
+import { inServiceTx } from './servicetx.js';
 import { checkText, indexFacts } from './validate.js';
 import type { Drafter, DraftResult } from './draft.js';
 import { type Facts, type GivenSlots, type Lang, type LangTexts, type Renderer, type Template } from './templates.js';
@@ -68,21 +69,23 @@ export class PgStarterStore implements StarterStore {
   }
 
   async put(s: StarterState): Promise<void> {
-    await this.pool.query(
+    await inServiceTx(this.pool, s.serviceId, (c) => c.query(
       // Only for an active site: a terminate (freeze, then forget) during a publish must not be undone by this write.
       `INSERT INTO starter_sites (site_id, service_id, template, facts, given, files, release_id, release_number)
        SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE EXISTS (SELECT 1 FROM sites WHERE id = $1 AND status = 'active')
        ON CONFLICT (site_id) DO UPDATE SET template = EXCLUDED.template, facts = EXCLUDED.facts, given = EXCLUDED.given, files = EXCLUDED.files,
          release_id = EXCLUDED.release_id, release_number = EXCLUDED.release_number, updated_at = now()`,
       [s.siteId, s.serviceId, s.template, JSON.stringify(s.facts), JSON.stringify(s.given), JSON.stringify(s.files), s.releaseId, s.releaseNumber],
-    );
+    ));
   }
 
   async forgetService(serviceId: number, opts: { releaseDraft?: boolean } = {}): Promise<void> {
-    await this.pool.query('DELETE FROM starter_sites WHERE service_id = $1', [serviceId]);
-    await this.pool.query('UPDATE starter_drafts SET slots = NULL, facts = NULL WHERE service_id = $1', [serviceId]);
-    // Owner change: the client draft is released so the new owner can get one (its cost stays in the month).
-    if (opts.releaseDraft) await this.pool.query('UPDATE starter_drafts SET released_at = now() WHERE service_id = $1 AND NOT staff AND released_at IS NULL', [serviceId]);
+    await inServiceTx(this.pool, serviceId, async (c) => {
+      await c.query('DELETE FROM starter_sites WHERE service_id = $1', [serviceId]);
+      await c.query('UPDATE starter_drafts SET slots = NULL, facts = NULL WHERE service_id = $1', [serviceId]);
+      // Owner change: the client draft is released so the new owner can get one (its cost stays in the month).
+      if (opts.releaseDraft) await c.query('UPDATE starter_drafts SET released_at = now() WHERE service_id = $1 AND NOT staff AND released_at IS NULL', [serviceId]);
+    });
   }
 }
 

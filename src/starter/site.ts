@@ -69,7 +69,9 @@ export class PgStarterStore implements StarterStore {
 
   async put(s: StarterState): Promise<void> {
     await this.pool.query(
-      `INSERT INTO starter_sites (site_id, service_id, template, facts, given, files, release_id, release_number) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      // Only for an active site: a terminate (freeze, then forget) during a publish must not be undone by this write.
+      `INSERT INTO starter_sites (site_id, service_id, template, facts, given, files, release_id, release_number)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE EXISTS (SELECT 1 FROM sites WHERE id = $1 AND status = 'active')
        ON CONFLICT (site_id) DO UPDATE SET template = EXCLUDED.template, facts = EXCLUDED.facts, given = EXCLUDED.given, files = EXCLUDED.files,
          release_id = EXCLUDED.release_id, release_number = EXCLUDED.release_number, updated_at = now()`,
       [s.siteId, s.serviceId, s.template, JSON.stringify(s.facts), JSON.stringify(s.given), JSON.stringify(s.files), s.releaseId, s.releaseNumber],

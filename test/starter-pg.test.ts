@@ -29,6 +29,7 @@ const claim = (l: PgDraftLedger, serviceId: number, reservedUsd = 0.1, staff = f
 describe('starter_drafts (Postgres)', () => {
   it('one claim per service and staff flag, even in parallel; real cost replaces the reservation', async () => {
     const l = new PgDraftLedger(pool);
+    await pool.query(`INSERT INTO sites (id, service_id, domain, ftp_host, ftp_user, ftp_password_enc) VALUES ($1, 100, 'b.example', 'h', 'u', 'x')`, [randomUUID()]);
     const out = await Promise.all([1, 2, 3].map(() => claim(l, 100)));
     expect(out.filter((c) => c.ok)).toHaveLength(1);
     expect(out.filter((c) => !c.ok && c.reason === 'used')).toHaveLength(2);
@@ -55,6 +56,23 @@ describe('starter_drafts (Postgres)', () => {
     const out = await Promise.all([201, 202, 203].map((s) => claim(l, s, 1, false, spent + 2)));
     expect(out.filter((c) => c.ok)).toHaveLength(2);
     expect(out.find((c) => !c.ok)).toMatchObject({ ok: false, reason: 'monthly_limit' });
+  });
+});
+
+describe('a terminate during an in-flight draft or publish', () => {
+  it('is not undone by the draft\'s or the publish\'s late write', async () => {
+    const site = randomUUID();
+    await pool.query(`INSERT INTO sites (id, service_id, domain, ftp_host, ftp_user, ftp_password_enc) VALUES ($1, 800, 'c.example', 'h', 'u', 'x')`, [site]);
+    const l = new PgDraftLedger(pool);
+    const s = new PgStarterStore(pool);
+    const c = await claim(l, 800);
+    // The terminate event arrives while the draft runs: freeze, then forget.
+    await pool.query(`UPDATE sites SET status = 'frozen' WHERE service_id = 800`);
+    await s.forgetService(800);
+    if (c.ok) await l.finish(c.id, { outcome: 'ai', costUsd: 0.01, inputTokens: 1, outputTokens: 1, slots: { es: { a: 'b' } }, facts });
+    expect(await l.get(800, false)).toEqual({ outcome: 'ai', slots: null, facts: null }); // counted, texts not kept
+    await s.put({ siteId: site, serviceId: 800, template: 'general', facts, given: { es: { a: 'b' } }, files: {}, releaseId: randomUUID(), releaseNumber: 1 });
+    expect(await s.get(site)).toBeNull();
   });
 });
 

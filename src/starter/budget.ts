@@ -91,7 +91,8 @@ export class PgDraftLedger implements DraftLedger {
       await c.query('BEGIN');
       await c.query('SELECT pg_advisory_xact_lock(727004)');
       await c.query(`UPDATE starter_drafts SET outcome = 'failed', cost_usd = reserved_usd, finished_at = now() WHERE outcome = 'pending' AND created_at < now() - interval '10 minutes'`);
-      const used = (await c.query(`SELECT count(*)::int AS n, COALESCE(sum(COALESCE(cost_usd, reserved_usd)), 0) AS usd FROM starter_drafts WHERE service_id = $1 AND kind <> 'draft'`, [i.serviceId])).rows[0];
+      // Released rows (an owner change) no longer count toward the service's cap; the month still counts them.
+      const used = (await c.query(`SELECT count(*)::int AS n, COALESCE(sum(COALESCE(cost_usd, reserved_usd)), 0) AS usd FROM starter_drafts WHERE service_id = $1 AND kind <> 'draft' AND released_at IS NULL`, [i.serviceId])).rows[0];
       if (used.n >= i.maxCalls || Number(used.usd) + i.reservedUsd > i.maxUsd) {
         await c.query('ROLLBACK');
         return { ok: false, reason: 'service_cap' };
@@ -150,7 +151,7 @@ export class MemoryDraftLedger implements DraftLedger {
   }
 
   async claimHelper(i: { serviceId: number; kind: HelperKind; provider: string; model: string; reservedUsd: number; monthlyLimitUsd: number; maxCalls: number; maxUsd: number }): Promise<HelperClaim> {
-    const mine = [...this.rows.values()].filter((r) => r.serviceId === i.serviceId && r.kind);
+    const mine = [...this.rows.values()].filter((r) => r.serviceId === i.serviceId && r.kind && !r.released);
     const usd = mine.reduce((s, r) => s + (r.finish ? r.finish.costUsd : r.reservedUsd), 0);
     if (mine.length >= i.maxCalls || usd + i.reservedUsd > i.maxUsd) return { ok: false, reason: 'service_cap' };
     const spent = this.spend();

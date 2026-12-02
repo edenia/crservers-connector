@@ -112,6 +112,15 @@ describe('caps, limits and failures', () => {
     expect(draft.ok).toBe(true);
   });
 
+  it('released helper rows (an owner change) no longer count toward the service cap', async () => {
+    const p = new Fake(() => json({ hours: [{ days: ['mon'], open: '08:00', close: '17:00' }] }));
+    const { h, ledger } = helpers(p, { maxCallsPerService: 1 });
+    await h.parse({ serviceId: 20, lang: 'es', field: 'hours', text: 'lunes de 8 a 5' });
+    expect((await h.parse({ serviceId: 20, lang: 'es', field: 'hours', text: 'lunes de 8 a 5' })).outcome).toBe('service_cap');
+    for (const [id, row] of ledger.rows) if (row.serviceId === 20) await ledger.release(id);
+    expect((await h.parse({ serviceId: 20, lang: 'es', field: 'hours', text: 'lunes de 8 a 5' })).outcome).toBe('ai');
+  });
+
   it('stops at the per-service dollar cap and at the monthly limit', async () => {
     const p = new Fake(() => json({ description: 'Hacemos queques por encargo en Grecia.' }));
     expect((await helpers(p, { maxUsdPerService: 0.0001 }).h.suggest({ serviceId: 11, lang: 'es', text: OWNER, name: 'X', area: 'Grecia' })).outcome).toBe('service_cap');

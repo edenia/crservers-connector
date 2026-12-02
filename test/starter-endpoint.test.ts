@@ -186,6 +186,14 @@ describe('POST /client-area/starter-site', () => {
     expect((await call({ service_id: 50, action: 'suggest', lang: 'es', text: 'x', registration: reg })).status).toBe(400);
   });
 
+  it('helpers answer off for a known suspended service, and refuse a name that is only markup', async () => {
+    await sites.upsertSetup({ serviceId: 51, domain: DOMAIN, ftpUser: 'u' });
+    (await sites.byAccount(51, DOMAIN))!.status = 'frozen';
+    const reg = { account_id: 51, domain: DOMAIN };
+    expect((await call({ service_id: 51, action: 'parse', lang: 'es', field: 'hours', text: 'de 8 a 5', registration: reg })).json).toEqual({ ok: true, outcome: 'off' });
+    expect((await call({ service_id: 52, action: 'suggest', lang: 'es', text: 'Reparamos muebles.', name: '<b></b>', registration: { account_id: 52, domain: DOMAIN } })).json).toEqual({ ok: true, description: null, outcome: 'rejected' });
+  });
+
   it('refuses a missing domain or service', async () => {
     expect((await call({ facts, registration: {} })).status).toBe(400);
     expect((await call({ service_id: -1, facts, registration: { domain: DOMAIN } })).status).toBe(400);

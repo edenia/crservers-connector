@@ -68,7 +68,7 @@ export class StarterHelpers {
   /** A 2–3 sentence description from the client's own words; null when the AI isn't available or invented something. */
   async suggest(input: { serviceId: number; lang: Lang; text: string; name: string; area?: string }): Promise<SuggestResult> {
     const text = clean(input.text);
-    if (!text) return { description: null, outcome: 'rejected' };
+    if (!text || !clean(input.name)) return { description: null, outcome: 'rejected' };
     const data = { business_name: clean(input.name).slice(0, 80), ...(input.area ? { area: clean(input.area).slice(0, 80) } : {}), what_the_business_does: text };
     const r = req(
       input.lang,

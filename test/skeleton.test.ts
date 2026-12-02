@@ -3,7 +3,7 @@ import { DeployCore } from '../src/deploy/core.js';
 import { matchesSkeleton } from '../src/deploy/skeleton.js';
 import { MemorySiteFs } from '../src/deploy/sitefs.js';
 import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../src/deploy/stores.js';
-import { fullSkeletonFiles, placeholderPage as page, skeletonFixture as fixture, skeletonFiles } from './fixtures/skeleton.js';
+import { flatSkeletonFiles, fullSkeletonFiles, placeholderPage as page, skeletonFixture as fixture, skeletonFiles } from './fixtures/skeleton.js';
 
 const SITE = 'site-1';
 const b = (s: string) => Buffer.from(s);
@@ -99,6 +99,23 @@ describe('the current skeleton', () => {
     const skeleton = [...fs.files.keys()].filter((p) => p !== 'index.html').sort();
     const { pv } = await previewAndPublish((id) => core.writeFiles(id, SITE, fs, [{ path: 'index.html', content: b('<h1>Café</h1>') }]));
     expect(skeleton).toHaveLength(14);
+    expect(pv.placeholders).toEqual(skeleton);
+    expect([...fs.files.keys()]).toEqual(['index.html']);
+  });
+});
+
+describe('the flat skeleton (2026-12-01)', () => {
+  it('matches every file of a new account, filled in or not, and nothing edited', () => {
+    for (const [p, data] of Object.entries(flatSkeletonFiles('starter.example'))) expect([p, matchesSkeleton(p, data)]).toEqual([p, true]);
+    expect(matchesSkeleton('index.html', Buffer.from(flatSkeletonFiles('starter.example')['index.html']!.toString('latin1').replace('</body>', '<p>x</p></body>'), 'latin1'))).toBe(false);
+    expect(matchesSkeleton('crservers-welcome-gear.png', b('png'))).toBe(false);
+  });
+
+  it('a new account gets nothing but placeholders: all of it goes with the first home page', async () => {
+    fs = new MemorySiteFs(flatSkeletonFiles('starter.example'));
+    const skeleton = [...fs.files.keys()].filter((p) => p !== 'index.html').sort();
+    const { pv } = await previewAndPublish((id) => core.writeFiles(id, SITE, fs, [{ path: 'index.html', content: b('<h1>Café</h1>') }]));
+    expect(skeleton).toHaveLength(12);
     expect(pv.placeholders).toEqual(skeleton);
     expect([...fs.files.keys()]).toEqual(['index.html']);
   });

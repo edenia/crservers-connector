@@ -27,3 +27,13 @@ export const fullSkeletonFiles = (domain: string): Record<string, Buffer> => ({
   'favicon.ico': skeletonFixture('favicon.ico'),
   ...Object.fromEntries(ASSETS.map((a) => [`crservers-welcome-assets/${a}`, skeletonFixture(`crservers-welcome-assets/${a}`)])),
 });
+
+/** The flat skeleton (2026-12-01, assets in the web root as crservers-welcome-*), as a new account gets it. */
+export const flatSkeletonFiles = (domain: string): Record<string, Buffer> => ({
+  'index.html': Buffer.from(skeletonFixture('index-20261201-flat.html').toString('latin1').split('::DOMAIN::').join(domain), 'latin1'),
+  'index.html.orig': skeletonFixture('index-20261201-flat.html'), // the control panel fills in index.html only
+  'robots.txt': skeletonFixture('robots.txt'),
+  'crservers-logo.svg': skeletonFixture('crservers-logo.svg'),
+  'favicon.ico': skeletonFixture('favicon.ico'),
+  ...Object.fromEntries(ASSETS.filter((a) => a !== 'icon.png').map((a) => [`crservers-welcome-${a}`, skeletonFixture(`crservers-welcome-assets/${a}`)])),
+});

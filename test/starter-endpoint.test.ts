@@ -14,7 +14,7 @@ import { StarterDrafter } from '../src/starter/draft.js';
 import { starterSiteEndpoint, STARTER_BODY_LIMIT } from '../src/starter/endpoint.js';
 import { MemoryStarterStore, memoryServiceLock, StarterSiteService } from '../src/starter/site.js';
 import { loadRenderer, type Renderer } from '../src/starter/templates.js';
-import { fullSkeletonFiles } from './fixtures/skeleton.js';
+import { flatSkeletonFiles, fullSkeletonFiles } from './fixtures/skeleton.js';
 
 const KEY = randomBytes(32);
 const DOMAIN = 'tallerlosrobles.example';
@@ -143,6 +143,15 @@ describe('POST /client-area/starter-site', () => {
     expect(fs.text('index.html')).toContain('Taller Los Robles'); // check publishes nothing
     fs.put('index.html', 'mi propio sitio');
     expect((await call({ service_id: 30, action: 'check', registration: reg() })).json).toEqual({ ok: true, state: 'changed' });
+  });
+
+  it('a fresh account with the flat skeleton (2026-12-01) is a placeholder and publishes', async () => {
+    fs = new MemorySiteFs(flatSkeletonFiles(DOMAIN));
+    const reg = { account_id: 40, domain: DOMAIN, kind: 'main', protected_dirs: [], site_setup: setup() };
+    expect((await call({ service_id: 40, action: 'check', registration: reg })).json).toEqual({ ok: true, state: 'placeholder' });
+    const pub = await call({ service_id: 40, action: 'publish', facts, registration: { ...reg, site_setup: undefined } });
+    expect(pub.status).toBe(200);
+    expect([...fs.files.keys()].filter((p) => p.startsWith('crservers-welcome-') || p.startsWith('index.html.'))).toEqual([]);
   });
 
   it('refuses a registration for another service and an unknown action', async () => {

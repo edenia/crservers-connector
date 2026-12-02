@@ -412,6 +412,18 @@ const MIGRATIONS: { id: string; sql: string }[] = [
       ALTER TABLE support_events ADD CONSTRAINT support_events_kind_check CHECK (kind IN ('tool_call', 'initialize', 'connect_refused', 'refresh_refused', 'starter_site', 'starter_budget'));
     `,
   },
+  {
+    // Starter-site chat intake (spec decision 19): the AI helpers (suggest a description, parse free-text hours or
+    // address) share the drafts' ledger, so the monthly limit covers both. Only rows of kind 'draft' are the
+    // service's one draft; helper rows are counted per service against their own cap.
+    id: '019_starter_helpers',
+    sql: `
+      ALTER TABLE starter_drafts ADD COLUMN kind text NOT NULL DEFAULT 'draft' CHECK (kind IN ('draft', 'suggest', 'parse'));
+      DROP INDEX starter_drafts_one_per_service;
+      CREATE UNIQUE INDEX starter_drafts_one_per_service ON starter_drafts (service_id, staff) WHERE released_at IS NULL AND kind = 'draft';
+      CREATE INDEX starter_drafts_helpers ON starter_drafts (service_id) WHERE kind <> 'draft';
+    `,
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<string[]> {

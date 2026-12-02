@@ -7,6 +7,7 @@ import type { Site } from '../sites.js';
 import type { DraftLedger } from './budget.js';
 import { factsForDraft, shownSlots } from './prompt.js';
 import { stripMarkup } from './sanitize.js';
+import { inServiceTx } from './servicetx.js';
 import { checkText, indexFacts } from './validate.js';
 import type { Drafter, DraftResult } from './draft.js';
 import { type Facts, type GivenSlots, type Lang, type LangTexts, type Renderer, type Template } from './templates.js';
@@ -51,8 +52,12 @@ export interface StarterState {
 export interface StarterStore {
   get(siteId: string): Promise<StarterState | null>;
   put(s: StarterState): Promise<void>;
-  /** A terminated service: its stored facts and texts go (src/auth/events.ts). */
-  forgetService(serviceId: number): Promise<void>;
+  /**
+   * A terminated service or an owner change (src/auth/events.ts): the stored facts and texts go. Only an owner
+   * change (`releaseDraft`) frees the client draft for the new owner; a terminated service that is re-created
+   * keeps its one draft used.
+   */
+  forgetService(serviceId: number, opts?: { releaseDraft?: boolean }): Promise<void>;
 }
 
 export class PgStarterStore implements StarterStore {
@@ -64,18 +69,23 @@ export class PgStarterStore implements StarterStore {
   }
 
   async put(s: StarterState): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO starter_sites (site_id, service_id, template, facts, given, files, release_id, release_number) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    await inServiceTx(this.pool, s.serviceId, (c) => c.query(
+      // Only for an active site: a terminate (freeze, then forget) during a publish must not be undone by this write.
+      `INSERT INTO starter_sites (site_id, service_id, template, facts, given, files, release_id, release_number)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE EXISTS (SELECT 1 FROM sites WHERE id = $1 AND status = 'active')
        ON CONFLICT (site_id) DO UPDATE SET template = EXCLUDED.template, facts = EXCLUDED.facts, given = EXCLUDED.given, files = EXCLUDED.files,
          release_id = EXCLUDED.release_id, release_number = EXCLUDED.release_number, updated_at = now()`,
       [s.siteId, s.serviceId, s.template, JSON.stringify(s.facts), JSON.stringify(s.given), JSON.stringify(s.files), s.releaseId, s.releaseNumber],
-    );
+    ));
   }
 
-  async forgetService(serviceId: number): Promise<void> {
-    await this.pool.query('DELETE FROM starter_sites WHERE service_id = $1', [serviceId]);
-    // The texts go; the client draft is released so a new owner can get one (its cost stays in the month).
-    await this.pool.query('UPDATE starter_drafts SET slots = NULL, facts = NULL, released_at = COALESCE(released_at, CASE WHEN staff THEN released_at ELSE now() END) WHERE service_id = $1', [serviceId]);
+  async forgetService(serviceId: number, opts: { releaseDraft?: boolean } = {}): Promise<void> {
+    await inServiceTx(this.pool, serviceId, async (c) => {
+      await c.query('DELETE FROM starter_sites WHERE service_id = $1', [serviceId]);
+      await c.query('UPDATE starter_drafts SET slots = NULL, facts = NULL WHERE service_id = $1', [serviceId]);
+      // Owner change: the client draft is released so the new owner can get one (its cost stays in the month).
+      if (opts.releaseDraft) await c.query('UPDATE starter_drafts SET released_at = now() WHERE service_id = $1 AND NOT staff AND released_at IS NULL', [serviceId]);
+    });
   }
 }
 
@@ -87,7 +97,7 @@ export class MemoryStarterStore implements StarterStore {
   async put(s: StarterState) {
     this.rows.set(s.siteId, structuredClone(s));
   }
-  async forgetService(serviceId: number) {
+  async forgetService(serviceId: number, _opts?: { releaseDraft?: boolean }) {
     for (const [k, v] of this.rows) if (v.serviceId === serviceId) this.rows.delete(k);
   }
 }

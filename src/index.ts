@@ -67,7 +67,7 @@ if (starter) console.log(`starter sites: templates ${starter.renderer.pinned} ($
 const starterStore = new PgStarterStore(pool);
 const app = createApp({
   provider, issuer: cfg.PUBLIC_URL, mcpUrl: cfg.mcpUrl, mcp, preview, approvals, uploads, clientApi, openaiAppsChallenge: cfg.OPENAI_APPS_CHALLENGE,
-  events: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), forgetStarter: (id) => starterStore.forgetService(id) },
+  events: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), forgetStarter: (id, opts) => starterStore.forgetService(id, opts) },
   ...(starter ? { starter: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), renderer: starter.renderer, service: starter.service, openFs, support } } : {}),
 });
 const server = app.listen(cfg.PORT, () => console.log(`crservers-connector listening on :${cfg.PORT} (${cfg.PUBLIC_URL})`));

@@ -8,7 +8,8 @@ import { createHash } from 'node:crypto';
  *
  * Recorded on 2026-10-25 from the hosting skeletons (current and earlier) and the 70 accounts still
  * showing a placeholder (docs/ARCHITECTURE.md, "Placeholder files"); 2026-10-30 adds the skeleton's
- * 2026-10-28 update (social preview image, favicons). Keep in step with the skeleton package
+ * 2026-10-28 update (social preview image, favicons); 2026-12-01 adds the flat layout (assets in the web root as
+ * crservers-welcome-*, skeleton commit d0c2559). Keep in step with the skeleton package
  * (edenia/crservers-interworx, customizations/new-site-page/v2). A file matches only when its path
  * and its exact content are listed here, so a file the customer edited never matches.
  */
@@ -21,7 +22,8 @@ const PAGE_HASHES = new Set([
   '9b37821aa704064c051724955e1d10a18a9a763b4e958a33e31b2dc310272cd2', // "Test Page for …", 50 KB
   '0269ffc6156a977551748aef78e9b6247eb2d8627d8655fcb055600a8d55b1db', // "Test Page for …", 93 KB (the .bak-20260723 copies)
   '1199559298fcc52c806d85cd7104a03fa08b56ebbd32a13d718b164765bb0a77', // "Test Page for …", 93 KB, older
-  '11a25716a6f4d6b2a06aad5ea720c75cbd61fff1c245afb42079d270610b9f9d', // "… · Sitio en preparación", 12 KB, with og:image and icons (current)
+  '3cf5e702c49ea1840355e6283645c6c3e42e4b5bfad396d03cb55b91f242f533', // "… · Sitio en preparación", 12 KB, flat crservers-welcome-* assets (current since 2026-12-01)
+  '11a25716a6f4d6b2a06aad5ea720c75cbd61fff1c245afb42079d270610b9f9d', // "… · Sitio en preparación", 12 KB, with og:image and icons (assets in crservers-welcome-assets/, until 2026-12-01)
   'bf0f98660812f60d32ba707e90100ee75522a1f334b71ffac3b15a4da75c605c', // "… · Sitio en preparación", 11 KB (until 2026-10-28; also the .bak-20261028-og copy)
   '42252aea67e5e2fd2d7a4fd1e8e9b9aed7193f077cc91b8f7795a98a60ff8d2f', // "… — Sitio en preparación", 51 KB
 ]);
@@ -46,6 +48,16 @@ const FILES = new Map<string, Set<string>>(
     'crservers-welcome-assets/manrope-latin-variable.woff2': ['079229497880e72b12cd53daf1f43f7bf37317793e30c29d7a69e4e0edb24d45'],
     'crservers-welcome-assets/og.jpg': ['57908485fd7f52a44f1e1c812301ddf620f8e8a536a76dde8a74164b945ecbd8'],
     'crservers-welcome-assets/roboto-latin-variable.woff2': ['1404ca348bd75ef836f4dd8b6f2cc719458642d1237c368296b2fc652dca47dc'],
+    // Since 2026-12-01 the welcome assets sit flat in the web root with a prefix (the host's daily job reset the
+    // modes of files in skeleton subfolders and emptied them on new sites). Same contents as above.
+    'crservers-welcome-Roboto-OFL.txt': ['061402327a96aadb0bfb694a960ed289ecd38d383e396243831ab81feb109c41'],
+    'crservers-welcome-apple-icon.png': ['ebf581f23c3cc8e08df82d4530d548ac2db9b963d1ca9e6952975f6c87d4ac38'],
+    'crservers-welcome-favicon.ico': ['594437bbed0ec410c7daeaf301c61fd71bb37da74f6e5bc383de4b2fc2e6fd4a'],
+    'crservers-welcome-gear-shadow.png': ['0f8e35bd0ab1b869a36c0ff7ca39876a9a014512de60af2b303a342c279ed676'],
+    'crservers-welcome-gear.png': ['39e17ef770d2efeb9257f7517e747a7e93f93d300a4b731b493e91bd7fe48166'],
+    'crservers-welcome-icon.svg': ['2a4cd11de694bee2377d1003c5966775d9cd8c7fd5f38b52f5a00c44fdabff41'],
+    'crservers-welcome-og.jpg': ['57908485fd7f52a44f1e1c812301ddf620f8e8a536a76dde8a74164b945ecbd8'],
+    'crservers-welcome-roboto-latin-variable.woff2': ['1404ca348bd75ef836f4dd8b6f2cc719458642d1237c368296b2fc652dca47dc'],
     // Images of the older (2018) placeholder page.
     'admin-active.jpg': ['ee14ee710184432bea7a019c5d488ad6be0f4954477baeb9bf61cc4a844b5d38'],
     'admin-hover.jpg': ['8d004a84df1180ec75a0c40f1f021cc77ba74d562be2764fda9b855f2aebe466'],

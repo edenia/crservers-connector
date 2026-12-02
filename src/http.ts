@@ -43,7 +43,7 @@ export interface AppDeps {
   /** Data for the client area's AI Connect page (signed with REQ_KEY). */
   clientApi?: ClientApiDeps;
   /** Lifecycle events from the client area (signed with REQ_KEY). */
-  events?: { pool: Pool; sites: SiteRepo; reqKey: Buffer; forgetStarter?: (serviceId: number) => Promise<void> };
+  events?: { pool: Pool; sites: SiteRepo; reqKey: Buffer; forgetStarter?: (serviceId: number, opts: { releaseDraft: boolean }) => Promise<void> };
   /** Starter sites for Presencia Digital, published on the client area's request (signed with REQ_KEY). */
   starter?: StarterEndpointDeps;
 }

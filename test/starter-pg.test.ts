@@ -70,9 +70,13 @@ describe('starter_sites (Postgres)', () => {
     const l = new PgDraftLedger(pool);
     const c = await claim(l, 300);
     if (c.ok) await l.finish(c.id, { outcome: 'ai', costUsd: 0.01, inputTokens: 1, outputTokens: 1, slots: { es: { a: 'b' } }, facts });
+    // Terminated: state and texts go, but the one draft stays used (a re-created service gets no second draft).
     await s.forgetService(300);
     expect(await s.get(site)).toBeNull();
-    // Released: a new owner can get a draft; the cost still counts toward the month.
+    expect(await l.get(300, false)).toEqual({ outcome: 'ai', slots: null, facts: null });
+    expect(await claim(l, 300)).toMatchObject({ ok: false, reason: 'used' });
+    // Owner change: released, so the new owner can get a draft; the cost still counts toward the month.
+    await s.forgetService(300, { releaseDraft: true });
     expect(await l.get(300, false)).toBeNull();
     expect((await claim(l, 300)).ok).toBe(true);
   });

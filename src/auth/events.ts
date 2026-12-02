@@ -14,7 +14,7 @@ import { verifyEvent } from './sitesetup.js';
  * - revoke: the service changed owner; its sites are taken out of every connection.
  * terminate and revoke also drop the stored starter-site facts and draft texts (src/starter/site.ts).
  */
-export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pick<ConnectorOAuthProvider, 'revokeSite'>; reqKey: Buffer; forgetStarter?: (serviceId: number) => Promise<void> }) {
+export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pick<ConnectorOAuthProvider, 'revokeSite'>; reqKey: Buffer; forgetStarter?: (serviceId: number, opts: { releaseDraft: boolean }) => Promise<void> }) {
   return async (req: Request, res: Response): Promise<void> => {
     const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     const ev = verifyEvent(d.reqKey, body, req.get('x-crs-signature') ?? '');
@@ -31,7 +31,8 @@ export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pic
     // Starter-site facts and draft texts are kept only while the service lives (or stays with its owner).
     // A failure here must not fail the event (its nonce is already spent): logged, the rows stay until a retry by hand.
     if ((ev.event === 'terminate' || ev.event === 'revoke') && d.forgetStarter) {
-      await d.forgetStarter(ev.serviceId).catch((e: Error) => console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_forget_failed', service_id: ev.serviceId, error: e.message.slice(0, 200) })));
+      // Only an owner change frees the one AI draft for the new owner; a terminated service re-created keeps it used.
+      await d.forgetStarter(ev.serviceId, { releaseDraft: ev.event === 'revoke' }).catch((e: Error) => console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_forget_failed', service_id: ev.serviceId, error: e.message.slice(0, 200) })));
     }
     console.log(JSON.stringify({ t: new Date().toISOString(), event: `client_area_${ev.event}`, service_id: ev.serviceId, sites: sites.length, revoked }));
     res.json({ ok: true });

@@ -25,6 +25,11 @@ export interface SiteFs {
   /** Renames a file, replacing the target if it exists. */
   rename(from: string, to: string): Promise<void>;
   remove(path: string): Promise<void>;
+  /**
+   * Removes a directory only if it is empty; fails and changes nothing otherwise (never recursive).
+   * Optional: without it, folders emptied by a publish are left in place.
+   */
+  removeEmptyDir?(path: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -109,6 +114,15 @@ export class MemorySiteFs implements SiteFs {
   async remove(path: string): Promise<void> {
     this.check('remove', path);
     if (!this.files.delete(path)) throw new Error(`not found: ${path}`);
+  }
+
+  /** Directories are implicit here; records what was removed so tests can check it. */
+  readonly removedDirs: string[] = [];
+
+  async removeEmptyDir(path: string): Promise<void> {
+    this.check('remove', path);
+    if ([...this.files.keys()].some((p) => p.startsWith(`${path}/`))) throw new Error(`not empty: ${path}`);
+    this.removedDirs.push(path);
   }
 
   async close(): Promise<void> {}

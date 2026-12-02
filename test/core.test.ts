@@ -283,3 +283,39 @@ describe('folders of other sites (subdomains created after connecting)', () => {
     expect((await core.revert(SITE, fs, 1, 'test')).number).toBe(2);
   });
 });
+
+describe('folders emptied by a publish', () => {
+  it('removes folders a delete left empty, deepest first, and keeps folders that still hold files', async () => {
+    fs.put('portfolio/old-project/index.html', 'p');
+    fs.put('portfolio/old-project/gallery/1.jpg', 'i');
+    fs.put('portfolio/other/index.html', 'o');
+    await publishChange((id) => core.deleteFiles(id, SITE, fs, ['portfolio/old-project/index.html', 'portfolio/old-project/gallery/1.jpg']));
+    expect(fs.removedDirs).toEqual(['portfolio/old-project/gallery', 'portfolio/old-project']);
+    expect(fs.text('portfolio/other/index.html')).toBe('o');
+  });
+
+  it('never removes the web root, and a folder that still holds a file stays', async () => {
+    fs.put('blog/post/index.html', 'p');
+    fs.put('blog/post/cover.jpg', 'c');
+    await publishChange((id) => core.deleteFiles(id, SITE, fs, ['old.html', 'blog/post/index.html']));
+    expect(fs.removedDirs).toEqual([]);
+  });
+
+  it('a failure removing a folder does not fail the publish', async () => {
+    fs.put('gone/index.html', 'g');
+    fs.removeEmptyDir = async () => {
+      throw new Error('server refused');
+    };
+    const rel = await publishChange((id) => core.deleteFiles(id, SITE, fs, ['gone/index.html']));
+    expect(rel.files.map((f) => f.path)).toEqual(['gone/index.html']);
+    expect(fs.files.has('gone/index.html')).toBe(false);
+  });
+
+  it('reverting the release brings the page back into its folder', async () => {
+    fs.put('portfolio/old-project/index.html', 'p');
+    const rel = await publishChange((id) => core.deleteFiles(id, SITE, fs, ['portfolio/old-project/index.html']));
+    expect(fs.removedDirs).toEqual(['portfolio/old-project', 'portfolio']);
+    await core.revert(SITE, fs, rel.number, 'test');
+    expect(fs.text('portfolio/old-project/index.html')).toBe('p');
+  });
+});

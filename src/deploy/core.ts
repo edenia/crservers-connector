@@ -628,7 +628,27 @@ export class DeployCore {
     const release: Release = { id: releaseId, siteId, number: (latest?.number ?? 0) + 1, createdAt: this.now(), cause, byApp, files };
     await this.releases.add(release);
     for (const old of await this.releases.prune(siteId, this.keepReleases)) await this.deleteBlobs(old.files);
+    await this.removeEmptiedDirs(fs, deletes);
     return release;
+  }
+
+  /**
+   * After deletes, removes the folders they left empty (deepest first, never the web root), so a deleted
+   * page answers "not found" instead of the server's 403 for a folder without an index. Best effort: the
+   * release is already recorded, and a revert re-creates any folder it needs when it writes files back.
+   */
+  private async removeEmptiedDirs(fs: SiteFs, deletes: Set<string>): Promise<void> {
+    if (!fs.removeEmptyDir || deletes.size === 0) return;
+    const dirs = new Set<string>();
+    for (const p of deletes) for (let d = dirOf(p); d; d = dirOf(d)) dirs.add(d);
+    const deepestFirst = [...dirs].sort((a, b) => b.split('/').length - a.split('/').length || a.localeCompare(b));
+    for (const d of deepestFirst) {
+      try {
+        if ((await fs.list(d)).length === 0) await fs.removeEmptyDir(d);
+      } catch {
+        // Not empty, already gone, or the server refused: leave it.
+      }
+    }
   }
 
   private async restore(fs: SiteFs, files: ReleaseFile[]): Promise<string[]> {

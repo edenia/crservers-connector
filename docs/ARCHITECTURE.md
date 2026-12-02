@@ -228,13 +228,14 @@ When it's on, `publish` doesn't go live. It returns an approval link for the AI 
 **Two-phase publish:**
 1. New content is uploaded under temporary names. If that fails, nothing on the live site changed.
 2. Files are renamed into place, then deletions happen last. If this fails, whatever was already applied is restored from the undo record.
+3. Folders the deletions left empty are removed, deepest first, never the web root. It uses a plain FTP `RMD`, which the server refuses for a folder that still holds anything (hidden files included), so nothing else can go. A deleted page then answers "not found" instead of the server's 403 for a folder with no index page. This step is best effort: a refusal leaves the folder and doesn't fail the publish, and a `revert_release` re-creates folders as it writes files back. The same applies to `revert_release`.
 
 **Placeholder files.** Every new hosting account starts with a placeholder page ("Test Page for <domain>" or "Sitio en preparación"), copies of it (`index.html.orig`, `index.html.bak-…`), logos, a default `robots.txt` and the page's fonts and images (`src/deploy/skeleton.ts` lists them). When a draft brings a home page (`index.html` or `index.htm`) to a site that still holds only these files, `preview_changeset` adds their deletion to the draft, says so in its output (`placeholder_files_removed`), and the release's undo record keeps them, so `revert_release` brings them back. The rules:
 - A file counts only when both its path and its exact content match a known placeholder. The page is compared after the domain in its title is put back to the placeholder's own marker, so one fingerprint covers every domain.
 - Any other visible file on the site (a customer page, an edited copy of the placeholder, an older site's leftovers) means the site isn't fresh, and nothing is added. Hidden files such as `.well-known/` don't count either way and are never deleted.
 - Files the user wrote or deleted in the draft are theirs: the cleanup leaves them alone.
 - It's recomputed on every preview, so a draft that no longer brings a home page drops it again. The conflict check covers these files like any other.
-- Empty folders (`cgi-bin/`, the fonts folder) stay; the connector only deletes files.
+- Folders that were already empty (`cgi-bin/`) stay. A folder the cleanup itself empties (the fonts folder) is removed with it ("Publishing", step 3).
 - The list has to follow the hosting skeleton. When the skeleton changes (edenia/crservers-interworx, `customizations/new-site-page/v2`), add the new page's fingerprint and every new file's hash, and keep the old ones for accounts created before. Last synced with the 2026-10-28 skeleton (social preview image and favicons).
 
 **Importing files.** Photos and other media rarely fit through a chat as base64, so `import_from_url` downloads one from a public link straight into the draft. Typical sources are an image the AI generated, a stock photo, or a Google Drive or Dropbox share link, which is converted to a direct download.

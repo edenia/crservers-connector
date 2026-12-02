@@ -141,6 +141,14 @@ export class FtpSiteFs implements SiteFs {
     });
   }
 
+  /** Plain RMD: the server refuses it unless the directory is empty (basic-ftp's removeDir is recursive). */
+  removeEmptyDir(path: string): Promise<void> {
+    if (!path) return Promise.reject(new Error('refusing to remove the web root'));
+    return this.run(async (c) => {
+      await c.send(`RMD ${abs(path)}`);
+    });
+  }
+
   async close(): Promise<void> {
     await this.queue.catch(() => undefined);
     this.client?.close();

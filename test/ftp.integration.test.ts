@@ -95,4 +95,24 @@ describe('FtpSiteFs', () => {
       await fs.close();
     }
   });
+
+  it('removes only empty folders over FTP: RMD refuses a folder that still holds a file', async () => {
+    mkdirSync(join(root, 'p', 'old-project'), { recursive: true });
+    writeFileSync(join(root, 'p', 'old-project', 'index.html'), 's');
+    writeFileSync(join(root, 'p', 'keep.html'), 'k');
+    const fs = site();
+    try {
+      await expect(fs.removeEmptyDir('p')).rejects.toThrow();
+      expect(existsSync(join(root, 'p', 'old-project', 'index.html'))).toBe(true);
+      const core = new DeployCore({ drafts: new MemoryDraftStore(), releases: new MemoryReleaseStore(), blobs: new MemoryBlobStore() });
+      const d = await core.startDraft('s', fs);
+      await core.deleteFiles(d.id, 's', fs, ['p/old-project/index.html']);
+      await core.preview(d.id, 's', fs);
+      await core.publish(d.id, 's', fs, 'test');
+      expect(existsSync(join(root, 'p', 'old-project'))).toBe(false);
+      expect(existsSync(join(root, 'p', 'keep.html'))).toBe(true);
+    } finally {
+      await fs.close();
+    }
+  });
 });

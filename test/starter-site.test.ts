@@ -215,8 +215,58 @@ describe('check (the client area\'s frequent call)', () => {
     await svc.publish({ site, fs, facts: facts() });
     fs.put('index.html', fs.text('index.html')!.replace('</h1>', ' (editado)</h1>'));
     const now = Date.now();
-    vi.spyOn(Date, 'now').mockReturnValue(now + 60_000); // past the reuse window
-    expect((await svc.check(site, fs)).kind).toBe('changed');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60_000); // past the reuse window
+    try {
+      expect((await svc.check(site, fs)).kind).toBe('changed');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('checks of one site that arrive together share one walk', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const walk = vi.spyOn(fs, 'walk');
+    const [a, b, c] = await Promise.all([svc.check(site, fs), svc.check(site, fs), svc.check(site, fs)]);
+    expect([a.kind, b.kind, c.kind]).toEqual(['starter_unchanged', 'starter_unchanged', 'starter_unchanged']);
+    expect(walk).toHaveBeenCalledTimes(1);
+  });
+
+  it('a check that a publish overtook is not reused afterwards', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => (release = ok));
+    const walk = fs.walk.bind(fs);
+    const slow = vi.spyOn(fs, 'walk').mockImplementationOnce(async () => {
+      const r = await walk();
+      await gate;
+      return r;
+    });
+    const pending = svc.check(site, fs);
+    await new Promise((ok) => setTimeout(ok, 5));
+    slow.mockRestore();
+    await svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) });
+    release();
+    await pending;
+    const again = vi.spyOn(fs, 'walk');
+    await svc.check(site, fs);
+    expect(again).toHaveBeenCalledTimes(1); // walked afresh, not the overtaken answer
+  });
+
+  it('a site without a stored listing gets one from its first full check', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const row = [...store.rows.values()][0]!;
+    delete row.listing;
+    const read = vi.spyOn(fs, 'read');
+    expect((await svc.check(site, fs)).kind).toBe('starter_unchanged');
+    expect(read).toHaveBeenCalled();
+    expect(row.listing).toBeDefined();
+  });
+
+  it('a terminate or owner change clears the reused check answer at once', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    expect((await svc.check(site, fs)).kind).toBe('starter_unchanged');
+    await svc.forgetService(site.serviceId);
+    expect((await svc.check(site, fs)).state).toBeNull();
   });
 
   it('a publish never takes the listing shortcut: it reads and hashes the site', async () => {

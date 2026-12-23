@@ -141,10 +141,18 @@ export class FtpSiteFs implements SiteFs {
     });
   }
 
-  /** Plain RMD: the server refuses it unless the directory is empty (basic-ftp's removeDir is recursive). */
+  /**
+   * Plain RMD: the server refuses it unless the directory is empty (basic-ftp's removeDir is recursive).
+   * A folder that is writable by its group or by everyone is kept: an app (PHP uploads, cache) likely writes to
+   * it, and a revert would re-create it with the server's default permissions.
+   */
   removeEmptyDir(path: string): Promise<void> {
     if (!path) return Promise.reject(new Error('refusing to remove the web root'));
     return this.run(async (c) => {
+      const parent = dirOf(path);
+      const me = (await c.list(parent ? abs(parent) : '/')).find((f) => f.name === baseOf(path));
+      const p = me?.permissions;
+      if (p && ((p.group & 2) !== 0 || (p.world & 2) !== 0)) throw new Error('kept: writable by group or everyone');
       await c.send(`RMD ${abs(path)}`);
     });
   }

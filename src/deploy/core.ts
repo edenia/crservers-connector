@@ -149,6 +149,10 @@ function joinPath(dir: string, name: string): string {
   return dir ? `${dir}/${name}` : name;
 }
 
+/** Limits of the empty-folder clean-up after a publish or revert (removeEmptiedDirs). */
+export const EMPTIED_DIRS_MAX = 20;
+export const EMPTIED_DIRS_BUDGET_MS = 10_000;
+
 export class DeployCore {
   private readonly drafts: DraftStore;
   private readonly releases: ReleaseStore;
@@ -642,11 +646,23 @@ export class DeployCore {
     const dirs = new Set<string>();
     for (const p of deletes) for (let d = dirOf(p); d; d = dirOf(d)) dirs.add(d);
     const deepestFirst = [...dirs].sort((a, b) => b.split('/').length - a.split('/').length || a.localeCompare(b));
-    for (const d of deepestFirst) {
+    // The release is already live and recorded: this clean-up must not hold the publish (and the site lock) for
+    // long. At most EMPTIED_DIRS_MAX folders and EMPTIED_DIRS_BUDGET_MS in all; a listing that fails (the
+    // connection, not the folder) stops it.
+    const deadline = Date.now() + EMPTIED_DIRS_BUDGET_MS;
+    for (const d of deepestFirst.slice(0, EMPTIED_DIRS_MAX)) {
+      if (Date.now() > deadline) return;
+      let empty: boolean;
       try {
-        if ((await fs.list(d)).length === 0) await fs.removeEmptyDir(d);
+        empty = (await fs.list(d)).length === 0;
       } catch {
-        // Not empty, already gone, or the server refused: leave it.
+        return;
+      }
+      if (!empty) continue;
+      try {
+        await fs.removeEmptyDir(d);
+      } catch {
+        // Not empty after all, kept on purpose (removeEmptyDir), or the server refused: leave it.
       }
     }
   }

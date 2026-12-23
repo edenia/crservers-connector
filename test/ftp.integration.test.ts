@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -91,6 +91,27 @@ describe('FtpSiteFs', () => {
       expect(readFileSync(join(root, 'index.html'), 'utf8')).toBe('<h1>v1</h1>');
       expect(existsSync(join(root, 'img/new.svg'))).toBe(false);
       expect(readFileSync(join(root, 'assets/a.css'), 'utf8')).toBe('a{}');
+    } finally {
+      await fs.close();
+    }
+  });
+
+  it('keeps a folder that holds only a hidden file, and a folder writable by group or everyone', async () => {
+    mkdirSync(join(root, 'h'), { recursive: true });
+    writeFileSync(join(root, 'h', 'index.html'), 'x');
+    writeFileSync(join(root, 'h', '.htaccess'), 'Deny from all');
+    mkdirSync(join(root, 'up'), { recursive: true });
+    writeFileSync(join(root, 'up', 'index.html'), 'x');
+    chmodSync(join(root, 'up'), 0o777);
+    const fs = site();
+    try {
+      const core = new DeployCore({ drafts: new MemoryDraftStore(), releases: new MemoryReleaseStore(), blobs: new MemoryBlobStore() });
+      const d = await core.startDraft('s2', fs);
+      await core.deleteFiles(d.id, 's2', fs, ['h/index.html', 'up/index.html']);
+      await core.preview(d.id, 's2', fs);
+      await core.publish(d.id, 's2', fs, 'test');
+      expect(existsSync(join(root, 'h', '.htaccess'))).toBe(true);
+      expect(existsSync(join(root, 'up'))).toBe(true);
     } finally {
       await fs.close();
     }

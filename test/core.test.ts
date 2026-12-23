@@ -311,6 +311,32 @@ describe('folders emptied by a publish', () => {
     expect(fs.files.has('gone/index.html')).toBe(false);
   });
 
+  it('a revert also removes folders its own deletions leave empty', async () => {
+    const rel = await publishChange((id) => core.writeFiles(id, SITE, fs, [{ path: 'new/page.html', content: b('n') }]));
+    await core.revert(SITE, fs, rel.number, 'test');
+    expect(fs.files.has('new/page.html')).toBe(false);
+    expect(fs.removedDirs).toEqual(['new']);
+  });
+
+  it('stops at the folder limit, and a failed listing (the connection) ends the clean-up without failing the publish', async () => {
+    const many = Array.from({ length: 30 }, (_, i) => `f${String(i).padStart(2, '0')}/index.html`);
+    for (const p of many) fs.put(p, 'x');
+    await publishChange((id) => core.deleteFiles(id, SITE, fs, many));
+    expect(fs.removedDirs).toHaveLength(20);
+    fs.put('a/index.html', 'a');
+    fs.put('b/index.html', 'b');
+    const list = fs.list.bind(fs);
+    let calls = 0;
+    fs.list = async (d) => {
+      if (++calls === 1) throw new Error('connection lost');
+      return list(d);
+    };
+    const before = fs.removedDirs.length;
+    const rel = await publishChange((id) => core.deleteFiles(id, SITE, fs, ['a/index.html', 'b/index.html']));
+    expect(rel.files).toHaveLength(2);
+    expect(fs.removedDirs.length - before).toBe(0);
+  });
+
   it('reverting the release brings the page back into its folder', async () => {
     fs.put('portfolio/old-project/index.html', 'p');
     const rel = await publishChange((id) => core.deleteFiles(id, SITE, fs, ['portfolio/old-project/index.html']));

@@ -157,7 +157,11 @@ describe('POST /client-area/starter-site', () => {
     expect(c.json).toMatchObject({ ok: true, state: 'starter_unchanged', release_id: pub.json!.release_id, release_number: 1, url: `https://${DOMAIN}/`, template: 'general', draft: 'plain', languages: ['es'], photo: expect.any(String) });
     expect(fs.text('index.html')).toContain('Taller Los Robles'); // check publishes nothing
     fs.put('index.html', 'mi propio sitio');
+    // A check reuses its answer for a short while (CHECK_REUSE_MS); past it, the edit shows.
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60_000);
     expect((await call({ service_id: 30, action: 'check', registration: reg() })).json).toEqual({ ok: true, state: 'changed' });
+    clock.mockRestore();
   });
 
   it('a fresh account with the flat skeleton (2026-12-01) is a placeholder and publishes', async () => {

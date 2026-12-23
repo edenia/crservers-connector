@@ -191,6 +191,42 @@ describe('overwrite guard and bookkeeping', () => {
   });
 });
 
+describe('check (the client area\'s frequent call)', () => {
+  it('answers starter_unchanged from the listing alone, without downloading the site', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const read = vi.spyOn(fs, 'read');
+    expect((await svc.check(site, fs)).kind).toBe('starter_unchanged');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('reuses its answer for a few seconds, and a publish starts afresh', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const walk = vi.spyOn(fs, 'walk');
+    await svc.check(site, fs);
+    await svc.check(site, fs);
+    expect(walk).toHaveBeenCalledTimes(1);
+    await svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) });
+    walk.mockClear();
+    await svc.check(site, fs);
+    expect(walk).toHaveBeenCalledTimes(1);
+  });
+
+  it('still sees a change: a file whose listing differs is read and compared, and the site counts as changed', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    fs.put('index.html', fs.text('index.html')!.replace('</h1>', ' (editado)</h1>'));
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 60_000); // past the reuse window
+    expect((await svc.check(site, fs)).kind).toBe('changed');
+  });
+
+  it('a publish never takes the listing shortcut: it reads and hashes the site', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const read = vi.spyOn(fs, 'read');
+    await svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) });
+    expect(read).toHaveBeenCalled();
+  });
+});
+
 describe('while unchanged since the starter release', () => {
   it('a facts edit re-publishes with the stored texts, plain text only for the slots of changed facts, and no new draft', async () => {
     await svc.publish({ site, fs, facts: facts() });

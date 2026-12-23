@@ -1,7 +1,7 @@
 import pg, { type Pool } from 'pg';
 import { DeployError, sha256, type DeployCore } from '../deploy/core.js';
 import { SITE_GUIDE, SITE_GUIDE_MAX_BYTES } from '../deploy/paths.js';
-import type { SiteFs } from '../deploy/sitefs.js';
+import type { SiteEntry, SiteFs } from '../deploy/sitefs.js';
 import { isSkeletonPath, matchesSkeleton } from '../deploy/skeleton.js';
 import type { Site } from '../sites.js';
 import type { DraftLedger } from './budget.js';
@@ -45,6 +45,8 @@ export interface StarterState {
   given: GivenSlots;
   /** Every file the last starter publish wrote: path → sha256. */
   files: Record<string, string>;
+  /** The listing of those files right after that publish: path → "size|modified" (cheap change check). */
+  listing?: Record<string, string>;
   releaseId: string;
   releaseNumber: number;
 }
@@ -70,8 +72,8 @@ export class PgStarterStore implements StarterStore {
   constructor(private readonly pool: Pool) {}
 
   async get(siteId: string): Promise<StarterState | null> {
-    const r = (await this.pool.query('SELECT site_id, service_id, template, facts, given, files, release_id, release_number FROM starter_sites WHERE site_id = $1', [siteId])).rows[0];
-    return r ? { siteId: r.site_id, serviceId: r.service_id, template: r.template, facts: r.facts, given: r.given, files: r.files, releaseId: r.release_id, releaseNumber: r.release_number } : null;
+    const r = (await this.pool.query('SELECT site_id, service_id, template, facts, given, files, listing, release_id, release_number FROM starter_sites WHERE site_id = $1', [siteId])).rows[0];
+    return r ? { siteId: r.site_id, serviceId: r.service_id, template: r.template, facts: r.facts, given: r.given, files: r.files, ...(r.listing ? { listing: r.listing } : {}), releaseId: r.release_id, releaseNumber: r.release_number } : null;
   }
 
   /**
@@ -81,11 +83,11 @@ export class PgStarterStore implements StarterStore {
    */
   async put(s: StarterState, startedAt: Date): Promise<boolean> {
     const r = await inServiceTx(this.pool, s.serviceId, (c) => c.query(
-      `INSERT INTO starter_sites (site_id, service_id, template, facts, given, files, release_id, release_number)
-       SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE NOT EXISTS (SELECT 1 FROM starter_forgets WHERE service_id = $2 AND at >= $9)
+      `INSERT INTO starter_sites (site_id, service_id, template, facts, given, files, release_id, release_number, listing)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $10 WHERE NOT EXISTS (SELECT 1 FROM starter_forgets WHERE service_id = $2 AND at >= $9)
        ON CONFLICT (site_id) DO UPDATE SET template = EXCLUDED.template, facts = EXCLUDED.facts, given = EXCLUDED.given, files = EXCLUDED.files,
-         release_id = EXCLUDED.release_id, release_number = EXCLUDED.release_number, updated_at = now()`,
-      [s.siteId, s.serviceId, s.template, JSON.stringify(s.facts), JSON.stringify(s.given), JSON.stringify(s.files), s.releaseId, s.releaseNumber, startedAt],
+         release_id = EXCLUDED.release_id, release_number = EXCLUDED.release_number, listing = EXCLUDED.listing, updated_at = now()`,
+      [s.siteId, s.serviceId, s.template, JSON.stringify(s.facts), JSON.stringify(s.given), JSON.stringify(s.files), s.releaseId, s.releaseNumber, startedAt, s.listing ? JSON.stringify(s.listing) : null],
     ));
     return (r.rowCount ?? 0) > 0;
   }
@@ -343,6 +345,11 @@ export class StarterSiteService {
         const pv = await this.d.core.preview(draft.id, site.id, fs);
         if (pv.conflicts.length) throw new StarterError('publish_failed', 'The site changed while publishing; try again');
         const release = await this.d.core.publish(draft.id, site.id, fs, STARTER_RELEASE_BY, undefined, site.protectedDirs);
+        this.checked.delete(site.id);
+        // What the listing shows for the files just written, so a later `check` can compare listings only.
+        const listing = await liveEntries(fs, site.protectedDirs)
+          .then((m) => Object.fromEntries([...files.keys()].filter((p) => m.has(p) && m.get(p)!.modified).map((p) => [p, entryKey(m.get(p)!)])))
+          .catch(() => undefined);
         // The site is live from here: bookkeeping failures are logged and retried once, never reported as a
         // failed publish (the client would see an error for a site that is up).
         const record: StarterState = {
@@ -354,6 +361,7 @@ export class StarterSiteService {
           files: Object.fromEntries([...files].map(([p, b]) => [p, sha256(b)])),
           releaseId: release.id,
           releaseNumber: release.number,
+          ...(listing && Object.keys(listing).length ? { listing } : {}),
         };
         const saved = await this.d.store.put(record, startedAt).catch(() => this.d.store.put(record, startedAt)).catch((e: Error) => {
           bookkeepingFailed('starter_state_save_failed', site.serviceId, e);
@@ -380,23 +388,44 @@ export class StarterSiteService {
    */
   async check(site: Site, fs: SiteFs): Promise<Classified> {
     if (await this.d.lock.isHeld(site.serviceId)) throw new StarterError('busy', 'A starter publish for this service is running');
-    return this.classify(site, fs);
+    // Repeat checks within a few seconds (dashboard reloads, wizard steps) reuse the answer: every check reaches
+    // the hosting server over FTP, and bursts of connections can get the connector's address blocked.
+    const hit = this.checked.get(site.id);
+    if (hit && Date.now() - hit.at < CHECK_REUSE_MS) return hit.result;
+    const result = await this.classify(site, fs, { light: true });
+    this.checked.set(site.id, { at: Date.now(), result });
+    return result;
   }
+
+  private readonly checked = new Map<string, { at: number; result: Classified }>();
 
   /**
    * What the site holds now (the client area's `check`, and the gate of every publish):
    * placeholder (only untouched placeholder files, or nothing), starter_unchanged (exactly the last starter
    * publish), or changed (anything else).
    */
-  async classify(site: Site, fs: SiteFs): Promise<Classified> {
+  async classify(site: Site, fs: SiteFs, opts: { light?: boolean } = {}): Promise<Classified> {
     const state = await this.d.store.get(site.id);
-    const live = await liveFiles(fs, site.protectedDirs);
+    const entries = await liveEntries(fs, site.protectedDirs);
+    const live = new Set(entries.keys());
     // Decide from the file list first: a site with any file that is neither a placeholder file nor one the last
     // starter publish wrote is `changed`, without downloading anything (most sites in use).
     const latest = state ? (await this.d.core.listReleases(site.id))[0] : undefined;
     const mayBeStarter = Boolean(state && latest?.id === state.releaseId && [...live].every((p) => p in state.files || (p !== SITE_GUIDE && isSkeletonPath(p))));
     const mayBePlaceholder = [...live].every((p) => p !== SITE_GUIDE && isSkeletonPath(p));
     if (!mayBeStarter && !mayBePlaceholder) return { kind: 'changed', state, live, hashes: new Map() };
+    // `check` only: when every file the last starter publish wrote still lists with the same size and modification
+    // time, compare listings instead of downloading the site. Extra files (leftover placeholder files) are still
+    // read. A publish never takes this path: it reads and hashes everything, and the deploy core checks again.
+    if (opts.light && mayBeStarter && state?.listing) {
+      const want = Object.keys(state.files).filter((p) => !isHidden(p) || p === SITE_GUIDE);
+      const same = want.every((p) => entries.has(p) && state.listing![p] !== undefined && entryKey(entries.get(p)!) === state.listing![p]);
+      if (same) {
+        let extrasOk = true;
+        for (const p of live) if (!(p in state.files) && (p === SITE_GUIDE || !isSkeletonPath(p) || !matchesSkeleton(p, await fs.read(p)))) extrasOk = false;
+        if (extrasOk) return { kind: 'starter_unchanged', state, live, hashes: new Map(Object.entries(state.files)) };
+      }
+    }
     // Every page file is read once: its hash is what the publish later bases its writes on (overwrite guard).
     const data = new Map<string, Buffer>();
     for (const p of live) data.set(p, await fs.read(p));
@@ -423,14 +452,20 @@ export class StarterSiteService {
 }
 
 /** Page files of the site (not hidden, not in another site's folder), plus the guide when it exists. */
-async function liveFiles(fs: SiteFs, protectedDirs: string[]): Promise<Set<string>> {
-  const out = new Set<string>();
+async function liveEntries(fs: SiteFs, protectedDirs: string[]): Promise<Map<string, SiteEntry>> {
+  const out = new Map<string, SiteEntry>();
   for (const e of await fs.walk()) {
     if (e.type !== 'file' || inside(e.path, protectedDirs)) continue;
-    if (!isHidden(e.path) || e.path === SITE_GUIDE) out.add(e.path);
+    if (!isHidden(e.path) || e.path === SITE_GUIDE) out.set(e.path, e);
   }
   return out;
 }
+
+/** What a listing says about a file, compared between the last starter publish and a later check. */
+const entryKey = (e: SiteEntry) => `${e.size}|${e.modified}`;
+
+/** How long a `check` answer is reused for the same site. */
+export const CHECK_REUSE_MS = 30_000;
 
 /** Only the hosting placeholder files (exact content), or nothing. A site guide means someone set the site up. */
 function placeholderOnly(data: Map<string, Buffer>): boolean {

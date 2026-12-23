@@ -58,6 +58,20 @@ describe('starter_drafts (Postgres)', () => {
   });
 });
 
+describe('helper calls (Postgres)', () => {
+  it('count against the per-service cap and the month, never as the service\'s draft', async () => {
+    const l = new PgDraftLedger(pool);
+    const h = (reserved = 0.01) => l.claimHelper({ serviceId: 700, kind: 'parse', provider: 'openai', model: 'm', reservedUsd: reserved, monthlyLimitUsd: 1000, maxCalls: 2, maxUsd: 0.05 });
+    expect((await h()).ok).toBe(true);
+    expect((await h()).ok).toBe(true);
+    expect(await h()).toEqual({ ok: false, reason: 'service_cap' });
+    expect((await claim(l, 700)).ok).toBe(true); // the draft is still available
+    expect(await l.get(700, false)).toMatchObject({ outcome: 'pending' });
+    const dollars = await l.claimHelper({ serviceId: 701, kind: 'suggest', provider: 'openai', model: 'm', reservedUsd: 0.06, monthlyLimitUsd: 1000, maxCalls: 5, maxUsd: 0.05 });
+    expect(dollars).toEqual({ ok: false, reason: 'service_cap' });
+  });
+});
+
 describe('starter_sites (Postgres)', () => {
   it('stores, replaces and forgets a service\'s starter state', async () => {
     const site = randomUUID();

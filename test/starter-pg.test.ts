@@ -105,6 +105,20 @@ describe('a forget during an in-flight draft or publish', () => {
     expect(await s.get(site)).not.toBeNull();
   });
 
+  it('keeps the listing with the state; a later full check records one only for the same release', async () => {
+    const site = await addSite(804);
+    const s = new PgStarterStore(pool);
+    const st = state(site, 804);
+    await s.put(st, await s.now());
+    expect((await s.get(site))!.listing).toBeUndefined();
+    await s.saveListing(site, randomUUID(), { 'index.html': '1|2026-01-01T00:00:01.000Z' });
+    expect((await s.get(site))!.listing).toBeUndefined();
+    await s.saveListing(site, st.releaseId, { 'index.html': '1|2026-01-01T00:00:01.000Z' });
+    expect((await s.get(site))!.listing).toEqual({ 'index.html': '1|2026-01-01T00:00:01.000Z' });
+    await s.put({ ...st, listing: { 'index.html': '2|2026-01-01T00:00:02.000Z' } }, await s.now());
+    expect((await s.get(site))!.listing).toEqual({ 'index.html': '2|2026-01-01T00:00:02.000Z' });
+  });
+
   it('a late write waits for a forget that holds the service lock, then sees it', async () => {
     const site = await addSite(803);
     const s = new PgStarterStore(pool);

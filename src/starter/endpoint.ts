@@ -129,8 +129,9 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     if (action === 'check') {
       // What the site holds now, without publishing or drafting. `unknown`: the connector can't list the site.
       try {
-        // Under the service's lock, so a check during a publish never reads a half-written site.
-        const c = await d.service.check(site, await d.openFs(site.id));
+        // `busy` while a starter publish runs (the lock is probed, not taken), so a check never reads a half-written site.
+        // A reused answer needs no FTP connection, so it never waits for (or takes) one of the capped slots.
+        const c = (await d.service.reusedCheck(site)) ?? (await withSiteFs(d, site.id, (fs) => d.service.check(site, fs)));
         const st = c.kind === 'starter_unchanged' ? c.state : null;
         const draft = st && Object.values(st.given).some((g) => g && Object.entries(g).some(([k, v]) => k !== 'items' && typeof v === 'string')) ? 'ai' : 'plain';
         log({ service_id: serviceId, ok: true, check: c.kind });
@@ -146,7 +147,7 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     }
 
     try {
-      const r = await d.service.publish({ site, fs: await d.openFs(site.id), facts: facts! });
+      const r = await withSiteFs(d, site.id, (fs) => d.service.publish({ site, fs, facts: facts! }));
       log({ service_id: serviceId, ok: true, release: r.releaseNumber, draft: r.draft, draft_outcome: r.draftOutcome, mode: r.mode, template: facts!.template, languages: r.languages.length });
       d.support?.record({ kind: 'starter_site', ok: true, serviceId, siteIds: [site.id] });
       res.json({ ok: true, release_id: r.releaseId, release_number: r.releaseNumber, draft: r.draft, url: r.url, languages: r.languages });
@@ -159,3 +160,25 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
 }
 
 const log = (o: Record<string, unknown>) => console.log(JSON.stringify({ t: new Date().toISOString(), event: 'starter_site', ...o }));
+
+/** Starter calls holding an FTP connection at once, across all sites; more answer `busy` (the client area retries). */
+export const MAX_STARTER_FTP = 4;
+let ftpInUse = 0;
+
+/**
+ * Opens the site's FTP connection for one starter call and always closes it, errors included. A shared hosting
+ * server allows a fixed number of FTP sessions for all its sites (30 on iwx41): a connection left open idles there
+ * for minutes and, in a burst, keeps every other client out (incident 2026-12-23). At most MAX_STARTER_FTP at once.
+ */
+export async function withSiteFs<T>(d: Pick<StarterEndpointDeps, 'openFs'>, siteId: string, fn: (fs: SiteFs) => Promise<T>): Promise<T> {
+  if (ftpInUse >= MAX_STARTER_FTP) throw new StarterError('busy', 'Too many starter-site calls are reaching hosting servers right now; try again in a minute');
+  ftpInUse++;
+  let fs: SiteFs | undefined;
+  try {
+    fs = await d.openFs(siteId);
+    return await fn(fs);
+  } finally {
+    ftpInUse--;
+    await fs?.close().catch(() => undefined);
+  }
+}

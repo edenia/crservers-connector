@@ -53,7 +53,7 @@ export class MemorySiteFs implements SiteFs {
   }
 
   put(path: string, data: string | Buffer): void {
-    this.files.set(path, { data: Buffer.from(data), modified: String(++this.clock).padStart(14, '0') });
+    this.files.set(path, { data: Buffer.from(data), modified: new Date(Date.UTC(2026, 0, 1) + ++this.clock * 1000).toISOString() }); // like MLSD: ISO, to the second
   }
 
   text(path: string): string | undefined {
@@ -108,7 +108,7 @@ export class MemorySiteFs implements SiteFs {
     const f = this.files.get(from);
     if (!f) throw new Error(`not found: ${from}`);
     this.files.delete(from);
-    this.files.set(to, { data: f.data, modified: String(++this.clock).padStart(14, '0') });
+    this.files.set(to, { data: f.data, modified: new Date(Date.UTC(2026, 0, 1) + ++this.clock * 1000).toISOString() }); // like MLSD: ISO, to the second
   }
 
   async remove(path: string): Promise<void> {

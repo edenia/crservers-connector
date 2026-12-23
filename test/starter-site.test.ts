@@ -191,6 +191,145 @@ describe('overwrite guard and bookkeeping', () => {
   });
 });
 
+describe('check (the client area\'s frequent call)', () => {
+  it('answers starter_unchanged from the listing alone, without downloading the site', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const read = vi.spyOn(fs, 'read');
+    expect((await svc.check(site, fs)).kind).toBe('starter_unchanged');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('reuses its answer for a few seconds, and a publish starts afresh', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const walk = vi.spyOn(fs, 'walk');
+    await svc.check(site, fs);
+    await svc.check(site, fs);
+    expect(walk).toHaveBeenCalledTimes(1);
+    await svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) });
+    walk.mockClear();
+    await svc.check(site, fs);
+    expect(walk).toHaveBeenCalledTimes(1);
+  });
+
+  it('still sees a change: a file whose listing differs is read and compared, and the site counts as changed', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    fs.put('index.html', fs.text('index.html')!.replace('</h1>', ' (editado)</h1>'));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60_000); // past the reuse window
+    try {
+      expect((await svc.check(site, fs)).kind).toBe('changed');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('checks of one site that arrive together share one walk', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const walk = vi.spyOn(fs, 'walk');
+    const [a, b, c] = await Promise.all([svc.check(site, fs), svc.check(site, fs), svc.check(site, fs)]);
+    expect([a.kind, b.kind, c.kind]).toEqual(['starter_unchanged', 'starter_unchanged', 'starter_unchanged']);
+    expect(walk).toHaveBeenCalledTimes(1);
+  });
+
+  it('a check that a publish overtook is not reused afterwards', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => (release = ok));
+    const walk = fs.walk.bind(fs);
+    const slow = vi.spyOn(fs, 'walk').mockImplementationOnce(async () => {
+      const r = await walk();
+      await gate;
+      return r;
+    });
+    const pending = svc.check(site, fs);
+    await new Promise((ok) => setTimeout(ok, 5));
+    slow.mockRestore();
+    await svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) });
+    release();
+    await pending;
+    const again = vi.spyOn(fs, 'walk');
+    await svc.check(site, fs);
+    expect(again).toHaveBeenCalledTimes(1); // walked afresh, not the overtaken answer
+  });
+
+  it('a site without a stored listing gets one from its first full check', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const row = [...store.rows.values()][0]!;
+    delete row.listing;
+    const read = vi.spyOn(fs, 'read');
+    expect((await svc.check(site, fs)).kind).toBe('starter_unchanged');
+    expect(read).toHaveBeenCalled();
+    expect(row.listing).toBeDefined();
+  });
+
+  it('a terminate or owner change clears the reused check answer at once', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    expect((await svc.check(site, fs)).kind).toBe('starter_unchanged');
+    await svc.forgetService(site.serviceId);
+    expect((await svc.check(site, fs)).state).toBeNull();
+  });
+
+  it('a publish never takes the listing shortcut: it classifies in full, reading every page file first', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const classify = vi.spyOn(svc, 'classify');
+    const read = vi.spyOn(fs, 'read');
+    await svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) });
+    expect(classify).toHaveBeenCalled();
+    for (const call of classify.mock.calls) expect(call[2]?.light).toBeFalsy();
+    const pages = [...(await fs.walk())].filter((e) => e.type === 'file' && !e.path.startsWith('.')).length;
+    expect(read.mock.calls.length).toBeGreaterThanOrEqual(pages);
+  });
+
+  it('a reused answer needs no connection: reusedCheck answers without the site\'s FTP', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    expect(svc.reusedCheck(site)).toBeUndefined();
+    await svc.check(site, fs);
+    expect((await svc.reusedCheck(site))?.kind).toBe('starter_unchanged');
+    expect(svc.reusedCheck({ ...site, protectedDirs: ['otro'] })).toBeUndefined(); // other layout, other answer
+  });
+
+  it('during a publish, a new request gets busy, not the answer of a walk that started before it', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => (release = ok));
+    const walk = fs.walk.bind(fs);
+    vi.spyOn(fs, 'walk').mockImplementationOnce(async () => {
+      const r = await walk();
+      await gate;
+      return r;
+    });
+    const first = svc.check(site, fs);
+    await new Promise((ok) => setTimeout(ok, 5));
+    let inPublish: unknown;
+    vi.spyOn(core, 'publish').mockImplementationOnce(async (...a: Parameters<DeployCore['publish']>) => {
+      inPublish = svc.reusedCheck(site) ?? (await svc.check(site, fs).catch((e: StarterError) => e.code));
+      return DeployCore.prototype.publish.apply(core, a);
+    });
+    await svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) });
+    release();
+    await first;
+    expect(inPublish).toBe('busy');
+    expect(svc.reusedCheck(site)).toBeUndefined(); // the overtaken walk's answer was not kept
+  });
+
+  it('a check whose lock probe a publish overtook answers busy and leaves no walk to share', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const pending = svc.check(site, fs).catch((e: StarterError) => e.code); // probe in flight
+    const publishing = svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) }); // same tick
+    expect(await pending).toBe('busy');
+    await publishing;
+  });
+
+  it('a publish that fails half-way drops reused answers (cached ones; running ones are covered above)', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    await svc.check(site, fs);
+    const boom = vi.spyOn(core, 'publish').mockRejectedValueOnce(new Error('ftp gone'));
+    await expect(svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) })).rejects.toThrow();
+    boom.mockRestore();
+    expect(svc.reusedCheck(site)).toBeUndefined();
+  });
+});
+
 describe('while unchanged since the starter release', () => {
   it('a facts edit re-publishes with the stored texts, plain text only for the slots of changed facts, and no new draft', async () => {
     await svc.publish({ site, fs, facts: facts() });

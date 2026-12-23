@@ -12,7 +12,7 @@ import type { Site } from '../src/sites.js';
 import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { StarterDrafter } from '../src/starter/draft.js';
 import { StarterHelpers } from '../src/starter/helpers.js';
-import { starterSiteEndpoint, STARTER_BODY_LIMIT } from '../src/starter/endpoint.js';
+import { MAX_STARTER_FTP, starterSiteEndpoint, STARTER_BODY_LIMIT, withSiteFs } from '../src/starter/endpoint.js';
 import { MemoryStarterStore, memoryServiceLock, StarterSiteService } from '../src/starter/site.js';
 import { loadRenderer, type Renderer } from '../src/starter/templates.js';
 import { flatSkeletonFiles, fullSkeletonFiles } from './fixtures/skeleton.js';
@@ -46,6 +46,8 @@ class FakeSites {
   }
 }
 
+let opened = 0;
+let closed = 0;
 let r: Renderer;
 let base = '';
 let server: ReturnType<express.Express['listen']>;
@@ -80,7 +82,12 @@ beforeAll(async () => {
     }),
   };
   const helpers = new StarterHelpers({ renderer: r, ledger, provider: helperProvider as never, settings: { enabled: true, maxOutputTokens: 500, timeoutMs: 2000, maxCallsPerService: 3, maxUsdPerService: 0.5, monthlyUsd: 10, priceInPerMTok: 2, priceOutPerMTok: 10 } });
-  const handler = starterSiteEndpoint({ pool: pool as never, sites: sites as never, reqKey: KEY, renderer: r, service, helpers, openFs: async () => fs, support: { record: (e) => void support.push(e) } });
+  const handler = starterSiteEndpoint({ pool: pool as never, sites: sites as never, reqKey: KEY, renderer: r, service, helpers, openFs: async () => {
+    opened++;
+    // The same in-memory site each time; only the close is counted (one wrapper per open, never nested).
+    const f = fs;
+    return new Proxy(f, { get: (t, k) => (k === 'close' ? async () => void closed++ : Reflect.get(t, k, t)) });
+  }, support: { record: (e) => void support.push(e) } });
   const app = express();
   app.post('/client-area/starter-site', express.raw({ type: 'application/json', limit: STARTER_BODY_LIMIT }), (req, res, next) => void handler(req, res).catch(next));
   server = app.listen(0);
@@ -157,7 +164,11 @@ describe('POST /client-area/starter-site', () => {
     expect(c.json).toMatchObject({ ok: true, state: 'starter_unchanged', release_id: pub.json!.release_id, release_number: 1, url: `https://${DOMAIN}/`, template: 'general', draft: 'plain', languages: ['es'], photo: expect.any(String) });
     expect(fs.text('index.html')).toContain('Taller Los Robles'); // check publishes nothing
     fs.put('index.html', 'mi propio sitio');
+    // A check reuses its answer for a short while (CHECK_REUSE_MS); past it, the edit shows.
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60_000);
     expect((await call({ service_id: 30, action: 'check', registration: reg() })).json).toEqual({ ok: true, state: 'changed' });
+    clock.mockRestore();
   });
 
   it('a fresh account with the flat skeleton (2026-12-01) is a placeholder and publishes', async () => {
@@ -197,6 +208,36 @@ describe('POST /client-area/starter-site', () => {
     // Also when the request names a domain of the service that isn't registered (another of its sites is frozen).
     expect((await call({ service_id: 51, action: 'parse', lang: 'es', field: 'hours', text: 'de 8 a 5', registration: { account_id: 51, domain: 'otro.example' } })).json).toEqual({ ok: true, outcome: 'off' });
     expect((await call({ service_id: 52, action: 'suggest', lang: 'es', text: 'Reparamos muebles.', name: '<b></b>', registration: { account_id: 52, domain: DOMAIN } })).json).toEqual({ ok: true, description: null, outcome: 'rejected' });
+  });
+
+  it('closes the FTP connection after every check and publish, refused ones included (incident 2026-12-23)', async () => {
+    const reg = { account_id: 60, domain: DOMAIN, site_setup: setup() };
+    const before = { opened, closed };
+    await call({ service_id: 60, action: 'check', registration: reg });
+    await call({ service_id: 60, action: 'publish', facts, registration: reg });
+    fs.put('mio.html', 'x');
+    expect((await call({ service_id: 60, action: 'publish', facts, registration: reg })).json).toMatchObject({ error: 'not_placeholder' });
+    expect(opened - before.opened).toBe(3);
+    expect(closed - before.closed).toBe(3);
+  });
+
+  it('a repeat check within the reuse window opens no FTP connection', async () => {
+    const reg = { account_id: 61, domain: DOMAIN, site_setup: setup() };
+    await call({ service_id: 61, action: 'check', registration: reg });
+    const before = opened;
+    expect((await call({ service_id: 61, action: 'check', registration: reg })).json).toMatchObject({ ok: true });
+    expect(opened).toBe(before);
+  });
+
+  it('caps the starter calls holding an FTP connection at once', async () => {
+    const gates: (() => void)[] = [];
+    const slow = { openFs: async () => ({ close: async () => undefined }) as never };
+    const held = Array.from({ length: MAX_STARTER_FTP }, () => withSiteFs(slow, 's', () => new Promise<void>((ok) => gates.push(ok))));
+    await new Promise((ok) => setTimeout(ok, 10));
+    await expect(withSiteFs(slow, 's', async () => 1)).rejects.toMatchObject({ code: 'busy' });
+    gates.forEach((g) => g());
+    await Promise.all(held);
+    expect(await withSiteFs(slow, 's', async () => 2)).toBe(2);
   });
 
   it('refuses a missing domain or service', async () => {

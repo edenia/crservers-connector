@@ -1,7 +1,7 @@
 import pg, { type Pool } from 'pg';
 import { DeployError, sha256, type DeployCore } from '../deploy/core.js';
 import { SITE_GUIDE, SITE_GUIDE_MAX_BYTES } from '../deploy/paths.js';
-import type { SiteFs } from '../deploy/sitefs.js';
+import type { SiteEntry, SiteFs } from '../deploy/sitefs.js';
 import { isSkeletonPath, matchesSkeleton } from '../deploy/skeleton.js';
 import type { Site } from '../sites.js';
 import type { DraftLedger } from './budget.js';
@@ -45,6 +45,8 @@ export interface StarterState {
   given: GivenSlots;
   /** Every file the last starter publish wrote: path → sha256. */
   files: Record<string, string>;
+  /** The listing of those files right after that publish: path → "size|modified" (cheap change check). */
+  listing?: Record<string, string>;
   releaseId: string;
   releaseNumber: number;
 }
@@ -64,14 +66,16 @@ export interface StarterStore {
   forgottenSince(serviceId: number, at: Date): Promise<boolean>;
   /** The site's status as stored now (the caller's copy may be stale). */
   siteActive(siteId: string): Promise<boolean>;
+  /** Records the listing for a site whose files a full check found exactly as `releaseId` wrote them. */
+  saveListing(siteId: string, releaseId: string, listing: Record<string, string>): Promise<void>;
 }
 
 export class PgStarterStore implements StarterStore {
   constructor(private readonly pool: Pool) {}
 
   async get(siteId: string): Promise<StarterState | null> {
-    const r = (await this.pool.query('SELECT site_id, service_id, template, facts, given, files, release_id, release_number FROM starter_sites WHERE site_id = $1', [siteId])).rows[0];
-    return r ? { siteId: r.site_id, serviceId: r.service_id, template: r.template, facts: r.facts, given: r.given, files: r.files, releaseId: r.release_id, releaseNumber: r.release_number } : null;
+    const r = (await this.pool.query('SELECT site_id, service_id, template, facts, given, files, listing, release_id, release_number FROM starter_sites WHERE site_id = $1', [siteId])).rows[0];
+    return r ? { siteId: r.site_id, serviceId: r.service_id, template: r.template, facts: r.facts, given: r.given, files: r.files, ...(r.listing ? { listing: r.listing } : {}), releaseId: r.release_id, releaseNumber: r.release_number } : null;
   }
 
   /**
@@ -81,11 +85,11 @@ export class PgStarterStore implements StarterStore {
    */
   async put(s: StarterState, startedAt: Date): Promise<boolean> {
     const r = await inServiceTx(this.pool, s.serviceId, (c) => c.query(
-      `INSERT INTO starter_sites (site_id, service_id, template, facts, given, files, release_id, release_number)
-       SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE NOT EXISTS (SELECT 1 FROM starter_forgets WHERE service_id = $2 AND at >= $9)
+      `INSERT INTO starter_sites (site_id, service_id, template, facts, given, files, release_id, release_number, listing)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $10 WHERE NOT EXISTS (SELECT 1 FROM starter_forgets WHERE service_id = $2 AND at >= $9)
        ON CONFLICT (site_id) DO UPDATE SET template = EXCLUDED.template, facts = EXCLUDED.facts, given = EXCLUDED.given, files = EXCLUDED.files,
-         release_id = EXCLUDED.release_id, release_number = EXCLUDED.release_number, updated_at = now()`,
-      [s.siteId, s.serviceId, s.template, JSON.stringify(s.facts), JSON.stringify(s.given), JSON.stringify(s.files), s.releaseId, s.releaseNumber, startedAt],
+         release_id = EXCLUDED.release_id, release_number = EXCLUDED.release_number, listing = EXCLUDED.listing, updated_at = now()`,
+      [s.siteId, s.serviceId, s.template, JSON.stringify(s.facts), JSON.stringify(s.given), JSON.stringify(s.files), s.releaseId, s.releaseNumber, startedAt, s.listing ? JSON.stringify(s.listing) : null],
     ));
     return (r.rowCount ?? 0) > 0;
   }
@@ -100,6 +104,10 @@ export class PgStarterStore implements StarterStore {
 
   async siteActive(siteId: string): Promise<boolean> {
     return (await this.pool.query(`SELECT 1 FROM sites WHERE id = $1 AND status = 'active'`, [siteId])).rowCount! > 0;
+  }
+
+  async saveListing(siteId: string, releaseId: string, listing: Record<string, string>): Promise<void> {
+    await this.pool.query('UPDATE starter_sites SET listing = $3 WHERE site_id = $1 AND release_id = $2', [siteId, releaseId, JSON.stringify(listing)]);
   }
 
   async forgetService(serviceId: number, opts: { releaseDraft?: boolean } = {}): Promise<void> {
@@ -139,6 +147,10 @@ export class MemoryStarterStore implements StarterStore {
   }
   async siteActive(_siteId: string) {
     return true;
+  }
+  async saveListing(siteId: string, releaseId: string, listing: Record<string, string>) {
+    const r = this.rows.get(siteId);
+    if (r && r.releaseId === releaseId) r.listing = { ...listing };
   }
 }
 
@@ -265,6 +277,9 @@ export class StarterSiteService {
     let facts = input.facts;
     if (site.status !== 'active') throw new StarterError('site_frozen', 'Publishing is paused for this service');
     return this.d.lock(site.serviceId, async () => {
+      // Any check that started before this publish took the lock must not keep its answer, even if this publish
+      // fails half-way (it is bumped again once the new release is live).
+      this.bump(site.serviceId);
       // A forget (terminate or owner change) after this moment wins over this publish's late writes.
       const startedAt = await this.d.store.now();
       // The caller's copy of the site may be stale: read its status again, now that the publish holds the lock.
@@ -343,6 +358,11 @@ export class StarterSiteService {
         const pv = await this.d.core.preview(draft.id, site.id, fs);
         if (pv.conflicts.length) throw new StarterError('publish_failed', 'The site changed while publishing; try again');
         const release = await this.d.core.publish(draft.id, site.id, fs, STARTER_RELEASE_BY, undefined, site.protectedDirs);
+        this.bump(site.serviceId);
+        // What the listing shows for the files just written, so a later `check` can compare listings only.
+        const listing = await liveEntries(fs, site.protectedDirs)
+          .then((m) => listingOf(m, new Map([...files].filter(([p]) => (!isHidden(p) || p === SITE_GUIDE) && !inside(p, site.protectedDirs)).map(([p, b]) => [p, b.length]))))
+          .catch(() => undefined);
         // The site is live from here: bookkeeping failures are logged and retried once, never reported as a
         // failed publish (the client would see an error for a site that is up).
         const record: StarterState = {
@@ -354,6 +374,7 @@ export class StarterSiteService {
           files: Object.fromEntries([...files].map(([p, b]) => [p, sha256(b)])),
           releaseId: release.id,
           releaseNumber: release.number,
+          ...(listing && Object.keys(listing).length ? { listing } : {}),
         };
         const saved = await this.d.store.put(record, startedAt).catch(() => this.d.store.put(record, startedAt)).catch((e: Error) => {
           bookkeepingFailed('starter_state_save_failed', site.serviceId, e);
@@ -379,29 +400,121 @@ export class StarterSiteService {
    * the lock (no connection held, not counted against the publish cap), so dashboards never queue behind publishes.
    */
   async check(site: Site, fs: SiteFs): Promise<Classified> {
-    if (await this.d.lock.isHeld(site.serviceId)) throw new StarterError('busy', 'A starter publish for this service is running');
-    return this.classify(site, fs);
+    // Registered (and the generation read) before the lock probe: a publish that takes the lock right after the
+    // probe still sees this check and makes it drop its answer.
+    const key = checkKey(site);
+    this.runningFor.set(site.serviceId, (this.runningFor.get(site.serviceId) ?? 0) + 1);
+    const generation = this.gens.get(site.serviceId) ?? 0;
+    let p: Promise<Classified> | undefined;
+    try {
+      if (await this.d.lock.isHeld(site.serviceId)) throw new StarterError('busy', 'A starter publish for this service is running');
+      // A publish took the lock while the probe was answering: it counts as running.
+      if ((this.gens.get(site.serviceId) ?? 0) !== generation) throw new StarterError('busy', 'A starter publish for this service is running');
+      // Repeat checks within a few seconds (dashboard reloads, wizard steps) reuse the answer: every check reaches
+      // the hosting server over FTP, and bursts of connections can get the connector's address blocked.
+      const reused = this.reusedCheck(site);
+      if (reused) return await reused;
+      p = this.classify(site, fs, { light: true });
+      this.running.set(key, { serviceId: site.serviceId, p });
+      const result = await p;
+      // Keep the answer only if no publish or forget (terminate, owner change) ran meanwhile and none runs now.
+      if ((this.gens.get(site.serviceId) ?? 0) === generation && !(await this.d.lock.isHeld(site.serviceId))) {
+        for (const [k, v] of this.checked) if (Date.now() - v.at >= CHECK_REUSE_MS) this.checked.delete(k);
+        this.checked.set(key, { at: Date.now(), serviceId: site.serviceId, result });
+      }
+      return result;
+    } finally {
+      // Only this check's own entry: a publish may have dropped it and a newer check of the site set its own.
+      if (p && this.running.get(key)?.p === p) this.running.delete(key);
+      const n = (this.runningFor.get(site.serviceId) ?? 1) - 1;
+      // The service's counter matters only while a check of it runs; dropping it keeps the map small.
+      if (n > 0) this.runningFor.set(site.serviceId, n);
+      else {
+        this.runningFor.delete(site.serviceId);
+        this.gens.delete(site.serviceId);
+      }
+    }
   }
+
+  /**
+   * A check answer that needs no FTP connection: one given less than CHECK_REUSE_MS ago, or the walk another
+   * request of the same site is doing now (checks that arrive together share it). The endpoint asks this before
+   * opening a connection, so reused answers never take one of the FTP slots.
+   */
+  reusedCheck(site: Site): Promise<Classified> | undefined {
+    const key = checkKey(site);
+    const hit = this.checked.get(key);
+    if (hit && Date.now() - hit.at < CHECK_REUSE_MS) return Promise.resolve(hit.result);
+    return this.running.get(key)?.p;
+  }
+
+  /** Forgets a service's starter data (lifecycle events) and every check answer reused for it. */
+  async forgetService(serviceId: number, opts?: { releaseDraft?: boolean }): Promise<void> {
+    this.bump(serviceId);
+    await this.d.store.forgetService(serviceId, opts);
+  }
+
+  /** A publish or forget changed what a check would answer: drop reused answers, and any check now running. */
+  private bump(serviceId: number) {
+    // Only a check running now can be overtaken; with none, there is nothing to count.
+    if (this.runningFor.has(serviceId)) this.gens.set(serviceId, (this.gens.get(serviceId) ?? 0) + 1);
+    for (const [k, v] of this.checked) if (v.serviceId === serviceId) this.checked.delete(k);
+    // A walk running now may be overtaken: later requests must not share it (they get `busy` or walk afresh).
+    for (const [k, v] of this.running) if (v.serviceId === serviceId) this.running.delete(k);
+  }
+
+  private readonly checked = new Map<string, { at: number; serviceId: number; result: Classified }>();
+  private readonly running = new Map<string, { serviceId: number; p: Promise<Classified> }>();
+  private readonly runningFor = new Map<number, number>();
+  private readonly gens = new Map<number, number>();
 
   /**
    * What the site holds now (the client area's `check`, and the gate of every publish):
    * placeholder (only untouched placeholder files, or nothing), starter_unchanged (exactly the last starter
    * publish), or changed (anything else).
    */
-  async classify(site: Site, fs: SiteFs): Promise<Classified> {
+  async classify(site: Site, fs: SiteFs, opts: { light?: boolean } = {}): Promise<Classified> {
     const state = await this.d.store.get(site.id);
-    const live = await liveFiles(fs, site.protectedDirs);
+    const entries = await liveEntries(fs, site.protectedDirs);
+    const live = new Set(entries.keys());
     // Decide from the file list first: a site with any file that is neither a placeholder file nor one the last
     // starter publish wrote is `changed`, without downloading anything (most sites in use).
     const latest = state ? (await this.d.core.listReleases(site.id))[0] : undefined;
     const mayBeStarter = Boolean(state && latest?.id === state.releaseId && [...live].every((p) => p in state.files || (p !== SITE_GUIDE && isSkeletonPath(p))));
     const mayBePlaceholder = [...live].every((p) => p !== SITE_GUIDE && isSkeletonPath(p));
     if (!mayBeStarter && !mayBePlaceholder) return { kind: 'changed', state, live, hashes: new Map() };
+    // `check` only: when every file the last starter publish wrote still lists with the same size and modification
+    // time, compare listings instead of downloading the site. Extra files (leftover placeholder files) are still
+    // read. A publish never takes this path: it reads and hashes everything, and the deploy core checks again.
+    if (opts.light && mayBeStarter && state?.listing) {
+      const want = Object.keys(state.files).filter((p) => (!isHidden(p) || p === SITE_GUIDE) && !inside(p, site.protectedDirs));
+      const same = want.every((p) => entries.has(p) && state.listing![p] !== undefined && entryKey(entries.get(p)!) === state.listing![p]);
+      if (same) {
+        let extrasOk = true;
+        for (const p of live) {
+          if (!(p in state.files) && (p === SITE_GUIDE || !isSkeletonPath(p) || !matchesSkeleton(p, await fs.read(p)))) {
+            extrasOk = false;
+            break;
+          }
+        }
+        if (extrasOk) return { kind: 'starter_unchanged', state, live, hashes: new Map(Object.entries(state.files)) };
+      }
+    }
     // Every page file is read once: its hash is what the publish later bases its writes on (overwrite guard).
     const data = new Map<string, Buffer>();
     for (const p of live) data.set(p, await fs.read(p));
     const hashes = new Map([...data].map(([p, b]) => [p, sha256(b)]));
-    if (mayBeStarter && state && (await this.unchangedSinceStarter(site, data, state))) return { kind: 'starter_unchanged', state, live, hashes };
+    if (mayBeStarter && state && (await this.unchangedSinceStarter(site, data, state))) {
+      // Sites published before listings were kept (or whose listing changed, e.g. a server move): record it now,
+      // so the next check can compare listings instead of downloading again.
+      if (opts.light) {
+        const listing = listingOf(entries, new Map([...data].filter(([p]) => p in state.files).map(([p, b]) => [p, b.length])));
+        if (listing && JSON.stringify(listing) !== JSON.stringify(state.listing ?? null)) {
+          await this.d.store.saveListing(site.id, state.releaseId, listing).catch(() => undefined);
+        }
+      }
+      return { kind: 'starter_unchanged', state, live, hashes };
+    }
     if (mayBePlaceholder && placeholderOnly(data)) return { kind: 'placeholder', state, live, hashes };
     return { kind: 'changed', state, live, hashes };
   }
@@ -410,7 +523,7 @@ export class StarterSiteService {
   private async unchangedSinceStarter(site: Site, data: Map<string, Buffer>, state: StarterState): Promise<boolean> {
     const latest = (await this.d.core.listReleases(site.id))[0];
     if (!latest || latest.id !== state.releaseId) return false;
-    const want = Object.keys(state.files).filter((p) => !isHidden(p) || p === SITE_GUIDE);
+    const want = Object.keys(state.files).filter((p) => (!isHidden(p) || p === SITE_GUIDE) && !inside(p, site.protectedDirs));
     for (const p of want) {
       const b = data.get(p);
       if (!b || sha256(b) !== state.files[p]) return false;
@@ -423,14 +536,38 @@ export class StarterSiteService {
 }
 
 /** Page files of the site (not hidden, not in another site's folder), plus the guide when it exists. */
-async function liveFiles(fs: SiteFs, protectedDirs: string[]): Promise<Set<string>> {
-  const out = new Set<string>();
+async function liveEntries(fs: SiteFs, protectedDirs: string[]): Promise<Map<string, SiteEntry>> {
+  const out = new Map<string, SiteEntry>();
   for (const e of await fs.walk()) {
     if (e.type !== 'file' || inside(e.path, protectedDirs)) continue;
-    if (!isHidden(e.path) || e.path === SITE_GUIDE) out.add(e.path);
+    if (!isHidden(e.path) || e.path === SITE_GUIDE) out.set(e.path, e);
   }
   return out;
 }
+
+/** Reused check answers are per site and per layout (a changed list of other sites' folders changes the answer). */
+const checkKey = (site: Site) => `${site.id}|${site.protectedDirs.join('\n')}`;
+
+/** What a listing says about a file, compared between the last starter publish and a later check. */
+const entryKey = (e: SiteEntry) => `${e.size}|${e.modified}`;
+
+/**
+ * The listing keys of the given files (path → length), or undefined when it can't be trusted: every file must list
+ * with its real size and an exact MLSD time (ISO, to the second). The LIST fallback's "Dec 23 14:05" (local time,
+ * to the minute) is not kept, so such servers always take the full check.
+ */
+function listingOf(entries: Map<string, SiteEntry>, sizes: Map<string, number>): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const [p, size] of sizes) {
+    const e = entries.get(p);
+    if (!e || e.size !== size || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(e.modified)) return undefined;
+    out[p] = entryKey(e);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** How long a `check` answer is reused for the same site. */
+export const CHECK_REUSE_MS = 30_000;
 
 /** Only the hosting placeholder files (exact content), or nothing. A site guide means someone set the site up. */
 function placeholderOnly(data: Map<string, Buffer>): boolean {

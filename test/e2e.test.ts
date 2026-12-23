@@ -1686,7 +1686,7 @@ describe('site guide (.htcrservers-guide.md)', () => {
       const next = await call(c, 'start_changeset');
       expect(next.text).toContain('follow it for every change');
       expect(next.data.site_guide.text).toBe('# Guía\n- Los eventos nuevos van arriba.');
-      expect(next.data.site_guide.updated_at).toBeNull(); // MemorySiteFs times aren't MLSD
+      expect(next.data.site_guide.updated_at).toMatch(/^\d{4}-\d{2}-\d{2}T/); // MemorySiteFs gives MLSD-like ISO times
       const e = await call(c, 'edit_file', { changeset_id: next.data.changeset_id, path: '.htcrservers-guide.md', edits: [{ old_text: 'arriba.', new_text: 'arriba.\n- Tono cercano, de usted.' }] });
       expect(e.text).toContain('1 cambio');
       expect((await call(c, 'read_file', { path: '.htcrservers-guide.md', changeset_id: next.data.changeset_id })).data.text).toContain('Tono cercano');

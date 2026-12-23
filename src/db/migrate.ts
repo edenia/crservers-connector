@@ -437,6 +437,12 @@ const MIGRATIONS: { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    // What the FTP listing showed (size and modification time) for each file right after the last starter publish:
+    // the client area's frequent `check` compares listings instead of downloading every file.
+    id: '021_starter_listing',
+    sql: `ALTER TABLE starter_sites ADD COLUMN listing jsonb;`,
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<string[]> {

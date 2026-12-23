@@ -79,7 +79,8 @@ try {
     writeFileSync(join(out, 'starter-texts.json'), JSON.stringify(given, null, 2) + '\n');
     console.log(`rendered ${facts.template} (${facts.languages.join(' + ')}) into ${out}; texts in ${join(out, 'starter-texts.json')} (not part of the site). Nothing was published.`);
   } else {
-    const r = await service.publish({ site, fs: new FtpSiteFs(await sites.ftpConfig(site.id)), facts, staff: true, ...(given ? { given } : {}) });
+    const fs = new FtpSiteFs(await sites.ftpConfig(site.id));
+    const r = await service.publish({ site, fs, facts, staff: true, ...(given ? { given } : {}) }).finally(() => fs.close().catch(() => undefined));
     console.log(`published release #${r.releaseNumber} (${r.mode}, texts: ${r.draft}, ${r.draftOutcome}) on ${r.url}`);
   }
 } catch (e) {

@@ -39,14 +39,21 @@ export class FtpSiteFs implements SiteFs {
   private async connect(): Promise<Client> {
     if (this.client && !this.client.closed) return this.client;
     const c = new Client(this.cfg.timeoutMs ?? 30_000);
-    await c.access({
-      host: this.cfg.host,
-      port: this.cfg.port ?? 21,
-      user: this.cfg.user,
-      password: this.cfg.password,
-      secure: this.cfg.secure,
-      secureOptions: this.cfg.secure ? { servername: this.cfg.host, rejectUnauthorized: !this.cfg.allowSelfSigned } : undefined,
-    });
+    try {
+      await c.access({
+        host: this.cfg.host,
+        port: this.cfg.port ?? 21,
+        user: this.cfg.user,
+        password: this.cfg.password,
+        secure: this.cfg.secure,
+        secureOptions: this.cfg.secure ? { servername: this.cfg.host, rejectUnauthorized: !this.cfg.allowSelfSigned } : undefined,
+      });
+    } catch (e) {
+      // A refused login (stale password, TLS failure) leaves the socket open on the server until its own timeout;
+      // on a shared hosting server those idle sessions count against the limit for every site (incident 2026-12-23).
+      c.close();
+      throw e;
+    }
     this.client = c;
     return c;
   }

@@ -288,7 +288,30 @@ describe('check (the client area\'s frequent call)', () => {
     expect(svc.reusedCheck({ ...site, protectedDirs: ['otro'] })).toBeUndefined(); // other layout, other answer
   });
 
-  it('a publish that fails half-way still drops answers of checks it overtook', async () => {
+  it('during a publish, a new request gets busy, not the answer of a walk that started before it', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => (release = ok));
+    const walk = fs.walk.bind(fs);
+    vi.spyOn(fs, 'walk').mockImplementationOnce(async () => {
+      const r = await walk();
+      await gate;
+      return r;
+    });
+    const first = svc.check(site, fs);
+    await new Promise((ok) => setTimeout(ok, 5));
+    let inPublish: unknown;
+    vi.spyOn(core, 'publish').mockImplementationOnce(async (...a: Parameters<DeployCore['publish']>) => {
+      inPublish = svc.reusedCheck(site) ?? (await svc.check(site, fs).catch((e: StarterError) => e.code));
+      return DeployCore.prototype.publish.apply(core, a);
+    });
+    await svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) });
+    release();
+    await first;
+    expect(inPublish).toBe('busy');
+  });
+
+  it('a publish that fails half-way drops reused answers (cached ones; running ones are covered above)', async () => {
     await svc.publish({ site, fs, facts: facts() });
     await svc.check(site, fs);
     const boom = vi.spyOn(core, 'publish').mockRejectedValueOnce(new Error('ftp gone'));

@@ -221,6 +221,14 @@ describe('POST /client-area/starter-site', () => {
     expect(closed - before.closed).toBe(3);
   });
 
+  it('a repeat check within the reuse window opens no FTP connection', async () => {
+    const reg = { account_id: 61, domain: DOMAIN, site_setup: setup() };
+    await call({ service_id: 61, action: 'check', registration: reg });
+    const before = opened;
+    expect((await call({ service_id: 61, action: 'check', registration: reg })).json).toMatchObject({ ok: true });
+    expect(opened).toBe(before);
+  });
+
   it('caps the starter calls holding an FTP connection at once', async () => {
     const gates: (() => void)[] = [];
     const slow = { openFs: async () => ({ close: async () => undefined }) as never };

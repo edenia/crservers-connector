@@ -400,17 +400,20 @@ export class StarterSiteService {
    * the lock (no connection held, not counted against the publish cap), so dashboards never queue behind publishes.
    */
   async check(site: Site, fs: SiteFs): Promise<Classified> {
-    if (await this.d.lock.isHeld(site.serviceId)) throw new StarterError('busy', 'A starter publish for this service is running');
-    // Repeat checks within a few seconds (dashboard reloads, wizard steps) reuse the answer: every check reaches
-    // the hosting server over FTP, and bursts of connections can get the connector's address blocked.
-    const reused = this.reusedCheck(site);
-    if (reused) return reused;
+    // Registered (and the generation read) before the lock probe: a publish that takes the lock right after the
+    // probe still sees this check and makes it drop its answer.
     const key = checkKey(site);
-    const generation = this.gens.get(site.serviceId) ?? 0;
-    const p = this.classify(site, fs, { light: true });
-    this.running.set(key, p);
     this.runningFor.set(site.serviceId, (this.runningFor.get(site.serviceId) ?? 0) + 1);
+    const generation = this.gens.get(site.serviceId) ?? 0;
+    let p: Promise<Classified> | undefined;
     try {
+      if (await this.d.lock.isHeld(site.serviceId)) throw new StarterError('busy', 'A starter publish for this service is running');
+      // Repeat checks within a few seconds (dashboard reloads, wizard steps) reuse the answer: every check reaches
+      // the hosting server over FTP, and bursts of connections can get the connector's address blocked.
+      const reused = this.reusedCheck(site);
+      if (reused) return await reused;
+      p = this.classify(site, fs, { light: true });
+      this.running.set(key, { serviceId: site.serviceId, p });
       const result = await p;
       // Keep the answer only if no publish or forget (terminate, owner change) ran meanwhile and none runs now.
       if ((this.gens.get(site.serviceId) ?? 0) === generation && !(await this.d.lock.isHeld(site.serviceId))) {
@@ -419,7 +422,8 @@ export class StarterSiteService {
       }
       return result;
     } finally {
-      this.running.delete(key);
+      // Only this check's own entry: a publish may have dropped it and a newer check of the site set its own.
+      if (p && this.running.get(key)?.p === p) this.running.delete(key);
       const n = (this.runningFor.get(site.serviceId) ?? 1) - 1;
       // The service's counter matters only while a check of it runs; dropping it keeps the map small.
       if (n > 0) this.runningFor.set(site.serviceId, n);
@@ -439,7 +443,7 @@ export class StarterSiteService {
     const key = checkKey(site);
     const hit = this.checked.get(key);
     if (hit && Date.now() - hit.at < CHECK_REUSE_MS) return Promise.resolve(hit.result);
-    return this.running.get(key);
+    return this.running.get(key)?.p;
   }
 
   /** Forgets a service's starter data (lifecycle events) and every check answer reused for it. */
@@ -453,10 +457,12 @@ export class StarterSiteService {
     // Only a check running now can be overtaken; with none, there is nothing to count.
     if (this.runningFor.has(serviceId)) this.gens.set(serviceId, (this.gens.get(serviceId) ?? 0) + 1);
     for (const [k, v] of this.checked) if (v.serviceId === serviceId) this.checked.delete(k);
+    // A walk running now may be overtaken: later requests must not share it (they get `busy` or walk afresh).
+    for (const [k, v] of this.running) if (v.serviceId === serviceId) this.running.delete(k);
   }
 
   private readonly checked = new Map<string, { at: number; serviceId: number; result: Classified }>();
-  private readonly running = new Map<string, Promise<Classified>>();
+  private readonly running = new Map<string, { serviceId: number; p: Promise<Classified> }>();
   private readonly runningFor = new Map<number, number>();
   private readonly gens = new Map<number, number>();
 
@@ -479,7 +485,7 @@ export class StarterSiteService {
     // time, compare listings instead of downloading the site. Extra files (leftover placeholder files) are still
     // read. A publish never takes this path: it reads and hashes everything, and the deploy core checks again.
     if (opts.light && mayBeStarter && state?.listing) {
-      const want = Object.keys(state.files).filter((p) => !isHidden(p) || p === SITE_GUIDE);
+      const want = Object.keys(state.files).filter((p) => (!isHidden(p) || p === SITE_GUIDE) && !inside(p, site.protectedDirs));
       const same = want.every((p) => entries.has(p) && state.listing![p] !== undefined && entryKey(entries.get(p)!) === state.listing![p]);
       if (same) {
         let extrasOk = true;
@@ -515,7 +521,7 @@ export class StarterSiteService {
   private async unchangedSinceStarter(site: Site, data: Map<string, Buffer>, state: StarterState): Promise<boolean> {
     const latest = (await this.d.core.listReleases(site.id))[0];
     if (!latest || latest.id !== state.releaseId) return false;
-    const want = Object.keys(state.files).filter((p) => !isHidden(p) || p === SITE_GUIDE);
+    const want = Object.keys(state.files).filter((p) => (!isHidden(p) || p === SITE_GUIDE) && !inside(p, site.protectedDirs));
     for (const p of want) {
       const b = data.get(p);
       if (!b || sha256(b) !== state.files[p]) return false;

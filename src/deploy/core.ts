@@ -149,6 +149,10 @@ function joinPath(dir: string, name: string): string {
   return dir ? `${dir}/${name}` : name;
 }
 
+/** Limits of the empty-folder clean-up after a publish or revert (removeEmptiedDirs). */
+export const EMPTIED_DIRS_MAX = 20;
+export const EMPTIED_DIRS_BUDGET_MS = 10_000;
+
 export class DeployCore {
   private readonly drafts: DraftStore;
   private readonly releases: ReleaseStore;
@@ -628,7 +632,39 @@ export class DeployCore {
     const release: Release = { id: releaseId, siteId, number: (latest?.number ?? 0) + 1, createdAt: this.now(), cause, byApp, files };
     await this.releases.add(release);
     for (const old of await this.releases.prune(siteId, this.keepReleases)) await this.deleteBlobs(old.files);
+    await this.removeEmptiedDirs(fs, deletes);
     return release;
+  }
+
+  /**
+   * After deletes, removes the folders they left empty (deepest first, never the web root), so a deleted
+   * page answers "not found" instead of the server's 403 for a folder without an index. Best effort: the
+   * release is already recorded, and a revert re-creates any folder it needs when it writes files back.
+   */
+  private async removeEmptiedDirs(fs: SiteFs, deletes: Set<string>): Promise<void> {
+    if (!fs.removeEmptyDir || deletes.size === 0) return;
+    const dirs = new Set<string>();
+    for (const p of deletes) for (let d = dirOf(p); d; d = dirOf(d)) dirs.add(d);
+    const deepestFirst = [...dirs].sort((a, b) => b.split('/').length - a.split('/').length || a.localeCompare(b));
+    // The release is already live and recorded: this clean-up must not hold the publish (and the site lock) for
+    // long. At most EMPTIED_DIRS_MAX folders and EMPTIED_DIRS_BUDGET_MS in all; a listing that fails (the
+    // connection, not the folder) stops it.
+    const deadline = Date.now() + EMPTIED_DIRS_BUDGET_MS;
+    for (const d of deepestFirst.slice(0, EMPTIED_DIRS_MAX)) {
+      if (Date.now() > deadline) return;
+      let empty: boolean;
+      try {
+        empty = (await fs.list(d)).length === 0;
+      } catch {
+        return;
+      }
+      if (!empty) continue;
+      try {
+        await fs.removeEmptyDir(d);
+      } catch {
+        // Not empty after all, kept on purpose (removeEmptyDir), or the server refused: leave it.
+      }
+    }
   }
 
   private async restore(fs: SiteFs, files: ReleaseFile[]): Promise<string[]> {

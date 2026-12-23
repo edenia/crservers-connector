@@ -29,7 +29,11 @@ export function helpersOffReason(cfg: Config): string | null {
   if (draft) return draft;
   if (cfg.STARTER_AI_HELPERS !== 'on') return 'helpers switched off';
   const missing = [!(cfg.STARTER_AI_HELPER_MAX_CALLS > 0) && 'STARTER_AI_HELPER_MAX_CALLS', !(cfg.STARTER_AI_HELPER_MAX_USD > 0) && 'STARTER_AI_HELPER_MAX_USD'].filter(Boolean);
-  return missing.length ? `not configured: ${missing.join(', ')}` : null;
+  if (missing.length) return `not configured: ${missing.join(', ')}`;
+  // A per-service cap below one call's worst-case output alone would refuse every call.
+  const oneCall = (cfg.STARTER_AI_HELPER_MAX_OUTPUT_TOKENS * cfg.STARTER_AI_PRICE_OUTPUT_PER_MTOK) / 1e6;
+  if (cfg.STARTER_AI_HELPER_MAX_USD < oneCall) return `misconfigured: STARTER_AI_HELPER_MAX_USD is below one call's worst case (${oneCall.toFixed(4)})`;
+  return null;
 }
 
 export function helperSettings(cfg: Config): HelperSettings {
@@ -62,7 +66,12 @@ export function draftSettings(cfg: Config): DraftSettings {
  * The log event `starter_budget` is what monitoring should alert on.
  */
 export function budgetAlert(support?: Pick<SupportLog, 'record'>): BudgetAlert {
+  // Once per month and level: every refused draft or helper call at the limit would otherwise alert again.
+  const sent = new Set<string>();
   return ({ spentUsd, limitUsd, level }) => {
+    const key = `${new Date().toISOString().slice(0, 7)}:${level}`;
+    if (sent.has(key)) return;
+    sent.add(key);
     console.warn(JSON.stringify({ t: new Date().toISOString(), event: 'starter_budget', level, spent_usd: spentUsd, limit_usd: limitUsd }));
     support?.record({ kind: 'starter_budget', ok: level !== 'stop', error: `${level}: ${spentUsd.toFixed(2)} of ${limitUsd.toFixed(2)} USD this month` });
   };

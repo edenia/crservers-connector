@@ -79,8 +79,9 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
         return void res.status(d.helpers ? 400 : 404).json({ ok: false, error: 'bad_request', detail: 'suggest needs lang, text and name; parse needs lang, text and field (hours or address)' });
       }
       // A known site that is suspended or terminated gets no helpers (a new service may not be registered yet).
-      const known = await d.sites.byAccount(serviceId, domain);
-      if (known && known.status !== 'active') return void res.json({ ok: true, ...(action === 'suggest' ? { description: null } : {}), outcome: 'off' });
+      // Any site of the service suspended or terminated (events freeze every site of the service): no helpers.
+      const frozen = (await d.sites.byService(serviceId)).some((s) => s.status !== 'active');
+      if (frozen) return void res.json({ ok: true, ...(action === 'suggest' ? { description: null } : {}), outcome: 'off' });
       if (action === 'suggest') {
         const r = await d.helpers.suggest({ serviceId, lang, text, name, ...(typeof j.area === 'string' ? { area: j.area } : {}) });
         return void res.json({ ok: true, description: r.description, outcome: r.outcome });

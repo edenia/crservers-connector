@@ -408,6 +408,8 @@ export class StarterSiteService {
     let p: Promise<Classified> | undefined;
     try {
       if (await this.d.lock.isHeld(site.serviceId)) throw new StarterError('busy', 'A starter publish for this service is running');
+      // A publish took the lock while the probe was answering: it counts as running.
+      if ((this.gens.get(site.serviceId) ?? 0) !== generation) throw new StarterError('busy', 'A starter publish for this service is running');
       // Repeat checks within a few seconds (dashboard reloads, wizard steps) reuse the answer: every check reaches
       // the hosting server over FTP, and bursts of connections can get the connector's address blocked.
       const reused = this.reusedCheck(site);

@@ -309,6 +309,15 @@ describe('check (the client area\'s frequent call)', () => {
     release();
     await first;
     expect(inPublish).toBe('busy');
+    expect(svc.reusedCheck(site)).toBeUndefined(); // the overtaken walk's answer was not kept
+  });
+
+  it('a check whose lock probe a publish overtook answers busy and leaves no walk to share', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    const pending = svc.check(site, fs).catch((e: StarterError) => e.code); // probe in flight
+    const publishing = svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) }); // same tick
+    expect(await pending).toBe('busy');
+    await publishing;
   });
 
   it('a publish that fails half-way drops reused answers (cached ones; running ones are covered above)', async () => {

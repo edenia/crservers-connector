@@ -60,6 +60,10 @@ export interface StarterStore {
   forgetService(serviceId: number, opts?: { releaseDraft?: boolean }): Promise<void>;
   /** The store's clock: a publish takes it when it starts, and passes it to put. */
   now(): Promise<Date>;
+  /** Whether the service's starter data was forgotten (terminate or owner change) at or after `at`. */
+  forgottenSince(serviceId: number, at: Date): Promise<boolean>;
+  /** The site's status as stored now (the caller's copy may be stale). */
+  siteActive(siteId: string): Promise<boolean>;
 }
 
 export class PgStarterStore implements StarterStore {
@@ -88,6 +92,14 @@ export class PgStarterStore implements StarterStore {
 
   async now(): Promise<Date> {
     return (await this.pool.query('SELECT now() AS t')).rows[0].t;
+  }
+
+  async forgottenSince(serviceId: number, at: Date): Promise<boolean> {
+    return (await this.pool.query('SELECT 1 FROM starter_forgets WHERE service_id = $1 AND at >= $2', [serviceId, at])).rowCount! > 0;
+  }
+
+  async siteActive(siteId: string): Promise<boolean> {
+    return (await this.pool.query(`SELECT 1 FROM sites WHERE id = $1 AND status = 'active'`, [siteId])).rowCount! > 0;
   }
 
   async forgetService(serviceId: number, opts: { releaseDraft?: boolean } = {}): Promise<void> {
@@ -120,6 +132,13 @@ export class MemoryStarterStore implements StarterStore {
   }
   async now() {
     return new Date();
+  }
+  async forgottenSince(serviceId: number, at: Date) {
+    const f = this.forgets.get(serviceId);
+    return Boolean(f && f >= at);
+  }
+  async siteActive(_siteId: string) {
+    return true;
   }
 }
 
@@ -248,6 +267,8 @@ export class StarterSiteService {
     return this.d.lock(site.serviceId, async () => {
       // A forget (terminate or owner change) after this moment wins over this publish's late writes.
       const startedAt = await this.d.store.now();
+      // The caller's copy of the site may be stale: read its status again, now that the publish holds the lock.
+      if (!(await this.d.store.siteActive(site.id))) throw new StarterError('site_frozen', 'Publishing is paused for this service');
       const tpl = this.d.renderer.loadTemplate(facts.template);
       const checked = await this.classify(site, fs);
       const { kind, state, live } = checked;
@@ -301,6 +322,13 @@ export class StarterSiteService {
       const again = await this.classify(site, fs);
       if (again.kind !== kind || again.hashes.size !== checked.hashes.size || [...again.hashes].some(([p, h]) => checked.hashes.get(p) !== h)) {
         throw new StarterError('not_placeholder', 'The site changed while the starter site was being prepared');
+      }
+
+      // Terminated or changed owner while the texts were prepared (the AI draft can take seconds): publish nothing,
+      // and clear what the draft may have stored after the forget (its row was claimed after this publish started).
+      if (await this.d.store.forgottenSince(site.serviceId, startedAt)) {
+        await this.d.store.forgetService(site.serviceId);
+        throw new StarterError('site_frozen', 'The service was terminated or changed owner while the starter site was prepared');
       }
 
       const draft = await this.d.core.startDraft(site.id, fs, STARTER_RELEASE_BY);

@@ -277,6 +277,9 @@ export class StarterSiteService {
     let facts = input.facts;
     if (site.status !== 'active') throw new StarterError('site_frozen', 'Publishing is paused for this service');
     return this.d.lock(site.serviceId, async () => {
+      // Any check that started before this publish took the lock must not keep its answer, even if this publish
+      // fails half-way (it is bumped again once the new release is live).
+      this.bump(site.serviceId);
       // A forget (terminate or owner change) after this moment wins over this publish's late writes.
       const startedAt = await this.d.store.now();
       // The caller's copy of the site may be stale: read its status again, now that the publish holds the lock.
@@ -358,7 +361,7 @@ export class StarterSiteService {
         this.bump(site.serviceId);
         // What the listing shows for the files just written, so a later `check` can compare listings only.
         const listing = await liveEntries(fs, site.protectedDirs)
-          .then((m) => listingOf(m, new Map([...files].map(([p, b]) => [p, b.length]))))
+          .then((m) => listingOf(m, new Map([...files].filter(([p]) => (!isHidden(p) || p === SITE_GUIDE) && !inside(p, site.protectedDirs)).map(([p, b]) => [p, b.length]))))
           .catch(() => undefined);
         // The site is live from here: bookkeeping failures are logged and retried once, never reported as a
         // failed publish (the client would see an error for a site that is up).
@@ -400,25 +403,43 @@ export class StarterSiteService {
     if (await this.d.lock.isHeld(site.serviceId)) throw new StarterError('busy', 'A starter publish for this service is running');
     // Repeat checks within a few seconds (dashboard reloads, wizard steps) reuse the answer: every check reaches
     // the hosting server over FTP, and bursts of connections can get the connector's address blocked.
-    const hit = this.checked.get(site.id);
-    if (hit && Date.now() - hit.at < CHECK_REUSE_MS) return hit.result;
-    // Checks of the same site that arrive together share one walk of the site.
-    const running = this.running.get(site.id);
-    if (running) return running;
+    const reused = this.reusedCheck(site);
+    if (reused) return reused;
+    const key = checkKey(site);
     const generation = this.gens.get(site.serviceId) ?? 0;
     const p = this.classify(site, fs, { light: true });
-    this.running.set(site.id, p);
+    this.running.set(key, p);
+    this.runningFor.set(site.serviceId, (this.runningFor.get(site.serviceId) ?? 0) + 1);
     try {
       const result = await p;
       // Keep the answer only if no publish or forget (terminate, owner change) ran meanwhile and none runs now.
       if ((this.gens.get(site.serviceId) ?? 0) === generation && !(await this.d.lock.isHeld(site.serviceId))) {
         for (const [k, v] of this.checked) if (Date.now() - v.at >= CHECK_REUSE_MS) this.checked.delete(k);
-        this.checked.set(site.id, { at: Date.now(), serviceId: site.serviceId, result });
+        this.checked.set(key, { at: Date.now(), serviceId: site.serviceId, result });
       }
       return result;
     } finally {
-      this.running.delete(site.id);
+      this.running.delete(key);
+      const n = (this.runningFor.get(site.serviceId) ?? 1) - 1;
+      // The service's counter matters only while a check of it runs; dropping it keeps the map small.
+      if (n > 0) this.runningFor.set(site.serviceId, n);
+      else {
+        this.runningFor.delete(site.serviceId);
+        this.gens.delete(site.serviceId);
+      }
     }
+  }
+
+  /**
+   * A check answer that needs no FTP connection: one given less than CHECK_REUSE_MS ago, or the walk another
+   * request of the same site is doing now (checks that arrive together share it). The endpoint asks this before
+   * opening a connection, so reused answers never take one of the FTP slots.
+   */
+  reusedCheck(site: Site): Promise<Classified> | undefined {
+    const key = checkKey(site);
+    const hit = this.checked.get(key);
+    if (hit && Date.now() - hit.at < CHECK_REUSE_MS) return Promise.resolve(hit.result);
+    return this.running.get(key);
   }
 
   /** Forgets a service's starter data (lifecycle events) and every check answer reused for it. */
@@ -429,12 +450,14 @@ export class StarterSiteService {
 
   /** A publish or forget changed what a check would answer: drop reused answers, and any check now running. */
   private bump(serviceId: number) {
-    this.gens.set(serviceId, (this.gens.get(serviceId) ?? 0) + 1);
+    // Only a check running now can be overtaken; with none, there is nothing to count.
+    if (this.runningFor.has(serviceId)) this.gens.set(serviceId, (this.gens.get(serviceId) ?? 0) + 1);
     for (const [k, v] of this.checked) if (v.serviceId === serviceId) this.checked.delete(k);
   }
 
   private readonly checked = new Map<string, { at: number; serviceId: number; result: Classified }>();
   private readonly running = new Map<string, Promise<Classified>>();
+  private readonly runningFor = new Map<number, number>();
   private readonly gens = new Map<number, number>();
 
   /**
@@ -513,6 +536,9 @@ async function liveEntries(fs: SiteFs, protectedDirs: string[]): Promise<Map<str
   }
   return out;
 }
+
+/** Reused check answers are per site and per layout (a changed list of other sites' folders changes the answer). */
+const checkKey = (site: Site) => `${site.id}|${site.protectedDirs.join('\n')}`;
 
 /** What a listing says about a file, compared between the last starter publish and a later check. */
 const entryKey = (e: SiteEntry) => `${e.size}|${e.modified}`;

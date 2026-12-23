@@ -129,8 +129,9 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     if (action === 'check') {
       // What the site holds now, without publishing or drafting. `unknown`: the connector can't list the site.
       try {
-        // Under the service's lock, so a check during a publish never reads a half-written site.
-        const c = await withSiteFs(d, site.id, (fs) => d.service.check(site, fs));
+        // `busy` while a starter publish runs (the lock is probed, not taken), so a check never reads a half-written site.
+        // A reused answer needs no FTP connection, so it never waits for (or takes) one of the capped slots.
+        const c = (await d.service.reusedCheck(site)) ?? (await withSiteFs(d, site.id, (fs) => d.service.check(site, fs)));
         const st = c.kind === 'starter_unchanged' ? c.state : null;
         const draft = st && Object.values(st.given).some((g) => g && Object.entries(g).some(([k, v]) => k !== 'items' && typeof v === 'string')) ? 'ai' : 'plain';
         log({ service_id: serviceId, ok: true, check: c.kind });

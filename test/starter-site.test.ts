@@ -269,11 +269,32 @@ describe('check (the client area\'s frequent call)', () => {
     expect((await svc.check(site, fs)).state).toBeNull();
   });
 
-  it('a publish never takes the listing shortcut: it reads and hashes the site', async () => {
+  it('a publish never takes the listing shortcut: it classifies in full, reading every page file first', async () => {
     await svc.publish({ site, fs, facts: facts() });
+    const classify = vi.spyOn(svc, 'classify');
     const read = vi.spyOn(fs, 'read');
     await svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) });
-    expect(read).toHaveBeenCalled();
+    expect(classify).toHaveBeenCalled();
+    for (const call of classify.mock.calls) expect(call[2]?.light).toBeFalsy();
+    const pages = [...(await fs.walk())].filter((e) => e.type === 'file' && !e.path.startsWith('.')).length;
+    expect(read.mock.calls.length).toBeGreaterThanOrEqual(pages);
+  });
+
+  it('a reused answer needs no connection: reusedCheck answers without the site\'s FTP', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    expect(svc.reusedCheck(site)).toBeUndefined();
+    await svc.check(site, fs);
+    expect((await svc.reusedCheck(site))?.kind).toBe('starter_unchanged');
+    expect(svc.reusedCheck({ ...site, protectedDirs: ['otro'] })).toBeUndefined(); // other layout, other answer
+  });
+
+  it('a publish that fails half-way still drops answers of checks it overtook', async () => {
+    await svc.publish({ site, fs, facts: facts() });
+    await svc.check(site, fs);
+    const boom = vi.spyOn(core, 'publish').mockRejectedValueOnce(new Error('ftp gone'));
+    await expect(svc.publish({ site, fs, facts: facts((f) => (f.languages = ['es'])) })).rejects.toThrow();
+    boom.mockRestore();
+    expect(svc.reusedCheck(site)).toBeUndefined();
   });
 });
 

@@ -41,6 +41,17 @@ afterAll(async () => {
 const site = () => new FtpSiteFs({ host: '127.0.0.1', port, user: 'deploy', password: 'pw', secure: false });
 
 describe('FtpSiteFs', () => {
+  it('a refused login leaves no connection open on the server (incident 2026-12-23)', async () => {
+    const open = () => Object.keys((server as unknown as { connections: Record<string, unknown> }).connections).length;
+    const before = open();
+    const bad = new FtpSiteFs({ host: '127.0.0.1', port, user: 'deploy', password: 'wrong', secure: false });
+    await expect(bad.walk()).rejects.toThrow();
+    await expect(bad.read('index.html')).rejects.toThrow(); // a retry on the same object must not leak either
+    await bad.close();
+    for (let i = 0; i < 50 && open() > before; i++) await new Promise((ok) => setTimeout(ok, 20));
+    expect(open()).toBe(before);
+  });
+
   it('lists, walks, stats and reads', async () => {
     const fs = site();
     try {

@@ -119,11 +119,11 @@ export class PgDraftLedger implements DraftLedger {
     const serviceId = (await this.pool.query('SELECT service_id FROM starter_drafts WHERE id = $1', [id])).rows[0]?.service_id;
     if (serviceId === undefined) return;
     await inServiceTx(this.pool, serviceId, (c) => c.query(
-      // Texts and facts are kept only while the service's site is active: a terminate (which freezes the site and
-      // then forgets) during an in-flight draft must not be undone by this write. Cost and outcome always count.
+      // Texts and facts are kept unless the service's starter data was forgotten (terminate or owner change) after
+      // this draft was claimed: a late write never brings back what a forget removed. Cost and outcome always count.
       `UPDATE starter_drafts d SET outcome = $2, cost_usd = $3, input_tokens = $4, output_tokens = $5,
-         slots = CASE WHEN live.ok THEN $6::jsonb END, facts = CASE WHEN live.ok THEN $7::jsonb END, finished_at = now()
-       FROM (SELECT EXISTS (SELECT 1 FROM starter_drafts x JOIN sites s ON s.service_id = x.service_id WHERE x.id = $1 AND s.status = 'active') AS ok) live
+         slots = CASE WHEN NOT gone.yes THEN $6::jsonb END, facts = CASE WHEN NOT gone.yes THEN $7::jsonb END, finished_at = now()
+       FROM (SELECT EXISTS (SELECT 1 FROM starter_drafts x JOIN starter_forgets f ON f.service_id = x.service_id WHERE x.id = $1 AND f.at >= x.created_at) AS yes) gone
        WHERE d.id = $1`,
       [id, f.outcome, f.costUsd, f.inputTokens, f.outputTokens, f.slots ? JSON.stringify(f.slots) : null, f.slots && f.facts ? JSON.stringify(f.facts) : null],
     ));

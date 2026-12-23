@@ -424,6 +424,17 @@ const MIGRATIONS: { id: string; sql: string }[] = [
       CREATE INDEX starter_drafts_helpers ON starter_drafts (service_id) WHERE kind <> 'draft';
     `,
   },
+  {
+    // When a service's starter data was last forgotten (terminate or owner change). A draft or publish that started
+    // before that moment must not write its texts back afterwards (src/starter/site.ts, budget.ts).
+    id: '020_starter_forgets',
+    sql: `
+      CREATE TABLE starter_forgets (
+        service_id  integer PRIMARY KEY,
+        at          timestamptz NOT NULL
+      );
+    `,
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<string[]> {

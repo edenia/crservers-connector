@@ -41,6 +41,9 @@ class FakeSites {
     return this.sites.get(`${serviceId} ${domain}`);
   }
   async setLayout() {}
+  async byService(serviceId: number) {
+    return [...this.sites.values()].filter((x) => x.serviceId === serviceId);
+  }
 }
 
 let r: Renderer;
@@ -177,7 +180,7 @@ describe('POST /client-area/starter-site', () => {
     expect(s.json).toEqual({ ok: true, description: 'Reparamos muebles de madera.', outcome: 'ai' });
     const p = await call({ service_id: 50, action: 'parse', lang: 'es', field: 'hours', text: 'lunes a viernes de 8 a 5', registration: reg });
     expect(p.json).toEqual({ ok: true, hours: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], open: '08:00', close: '17:00' }], outcome: 'ai' });
-    // Third call reaches the per-service cap: the client area continues without the helper.
+    // The cap is 3 calls: the third still answers, the fourth is refused and the client area continues without it.
     const capped = await call({ service_id: 50, action: 'parse', lang: 'es', field: 'hours', text: 'lunes de 8 a 5', registration: reg });
     expect(capped.json).toMatchObject({ ok: true, outcome: 'ai' });
     expect((await call({ service_id: 50, action: 'parse', lang: 'es', field: 'hours', text: 'x', registration: reg })).json).toEqual({ ok: true, outcome: 'service_cap' });
@@ -191,6 +194,8 @@ describe('POST /client-area/starter-site', () => {
     (await sites.byAccount(51, DOMAIN))!.status = 'frozen';
     const reg = { account_id: 51, domain: DOMAIN };
     expect((await call({ service_id: 51, action: 'parse', lang: 'es', field: 'hours', text: 'de 8 a 5', registration: reg })).json).toEqual({ ok: true, outcome: 'off' });
+    // Also when the request names a domain of the service that isn't registered (another of its sites is frozen).
+    expect((await call({ service_id: 51, action: 'parse', lang: 'es', field: 'hours', text: 'de 8 a 5', registration: { account_id: 51, domain: 'otro.example' } })).json).toEqual({ ok: true, outcome: 'off' });
     expect((await call({ service_id: 52, action: 'suggest', lang: 'es', text: 'Reparamos muebles.', name: '<b></b>', registration: { account_id: 52, domain: DOMAIN } })).json).toEqual({ ok: true, description: null, outcome: 'rejected' });
   });
 

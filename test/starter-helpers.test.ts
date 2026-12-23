@@ -59,8 +59,8 @@ describe('suggest', () => {
     const { h, ledger } = helpers(new Fake(() => json({ description: out })));
     const res = await h.suggest({ serviceId: 3, lang: 'es', text: OWNER, name: 'Dulce Aroma', area: 'Grecia' });
     expect(res).toEqual({ description: null, outcome: 'rejected' });
-    // The call still counts (it was made and billed).
-    expect([...ledger.rows.values()][0]!.finish!.outcome).toBe('failed');
+    // The call still counts (it was made and billed), recorded as rejected (not as a provider failure).
+    expect([...ledger.rows.values()][0]!.finish!.outcome).toBe('rejected');
   });
 });
 
@@ -69,6 +69,35 @@ describe('parse', () => {
     const hours = [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], open: '08:00', close: '17:00' }, { days: ['sat'], open: '08:00', close: '12:00' }];
     const { h } = helpers(new Fake(() => json({ hours })));
     expect(await h.parse({ serviceId: 4, lang: 'es', field: 'hours', text: 'lunes a viernes de 8 a 5, sábados medio día' })).toEqual({ hours, outcome: 'ai' });
+  });
+
+  it.each([
+    ['hours the owner never gave', 'abrimos siempre', [{ days: ['mon'], open: '08:00', close: '17:00' }]],
+    ['a close before the open', 'de 8 a 5', [{ days: ['mon'], open: '08:00', close: '05:00' }]],
+    ['an hour not in the answer', 'de 8 a 5', [{ days: ['mon'], open: '09:00', close: '17:00' }]],
+  ])('rejects %s', async (_why, text, hours) => {
+    const { h } = helpers(new Fake(() => json({ hours })));
+    expect(await h.parse({ serviceId: 21, lang: 'es', field: 'hours', text, })).toEqual({ outcome: 'rejected' });
+  });
+
+  it('accepts noon from "medio día" and evening hours written as 12-hour', async () => {
+    const hours = [{ days: ['sat'], open: '08:00', close: '12:00' }, { days: ['fri'], open: '18:00', close: '22:00' }];
+    const { h } = helpers(new Fake(() => json({ hours })));
+    expect((await h.parse({ serviceId: 22, lang: 'es', field: 'hours', text: 'sábados de 8 a medio día, viernes de 6 a 10 de la noche' })).outcome).toBe('ai');
+  });
+
+  it('rejects an address with no words at all', async () => {
+    const { h } = helpers(new Fake(() => json({ address: '-', area: '' })));
+    expect(await h.parse({ serviceId: 23, lang: 'es', field: 'address', text: 'frente al parque' })).toEqual({ outcome: 'rejected' });
+  });
+
+  it('answers failed, not an error, when the ledger is down', async () => {
+    const ledger = new MemoryDraftLedger();
+    ledger.claimHelper = async () => {
+      throw new Error('db down');
+    };
+    const { h } = helpers(new Fake(() => json({ description: 'x' })), {}, ledger);
+    expect(await h.suggest({ serviceId: 24, lang: 'es', text: OWNER, name: 'X' })).toEqual({ description: null, outcome: 'failed' });
   });
 
   it.each([

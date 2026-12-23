@@ -72,11 +72,14 @@ function loadStarter(env: NodeJS.ProcessEnv): z.infer<typeof starterSchema> {
   const r = starterSchema.safeParse(env);
   if (r.success) return r.data;
   const fields = [...new Set(r.error.issues.map((i) => String(i.path[0])))];
-  console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_config_invalid', fields, effect: 'AI drafts off' }));
-  // Keep the valid values, fall back to defaults for the invalid ones, and turn drafts off.
+  // A bad chat-helper setting turns off only the helpers; anything else turns off drafts (and with them helpers).
+  const helpersOnly = fields.every((f) => f.startsWith('STARTER_AI_HELPER'));
+  console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_config_invalid', fields, effect: helpersOnly ? 'chat helpers off' : 'AI drafts off' }));
+  // Keep the valid values, fall back to defaults for the invalid ones.
   const keep = Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith('STARTER_') && !fields.includes(k)));
   const partial = starterSchema.safeParse(keep);
-  return { ...(partial.success ? partial.data : starterSchema.parse({})), STARTER_AI_DRAFTS: 'off' };
+  const base = partial.success ? partial.data : starterSchema.parse({});
+  return helpersOnly ? { ...base, STARTER_AI_HELPERS: 'off' } : { ...base, STARTER_AI_DRAFTS: 'off' };
 }
 
 const schema = z.object({

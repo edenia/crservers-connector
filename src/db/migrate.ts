@@ -419,6 +419,8 @@ const MIGRATIONS: { id: string; sql: string }[] = [
     id: '019_starter_helpers',
     sql: `
       ALTER TABLE starter_drafts ADD COLUMN kind text NOT NULL DEFAULT 'draft' CHECK (kind IN ('draft', 'suggest', 'parse'));
+      ALTER TABLE starter_drafts DROP CONSTRAINT starter_drafts_outcome_check;
+      ALTER TABLE starter_drafts ADD CONSTRAINT starter_drafts_outcome_check CHECK (outcome IN ('pending', 'ai', 'partial', 'failed', 'rejected'));
       DROP INDEX starter_drafts_one_per_service;
       CREATE UNIQUE INDEX starter_drafts_one_per_service ON starter_drafts (service_id, staff) WHERE released_at IS NULL AND kind = 'draft';
       CREATE INDEX starter_drafts_helpers ON starter_drafts (service_id) WHERE kind <> 'draft';

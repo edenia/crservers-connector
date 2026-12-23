@@ -29,6 +29,16 @@ describe('starter settings', () => {
     expect(helpersOffReason(loadConfig({ ...ready, STARTER_AI_DRAFTS: 'off' }))).toBe('switched off');
   });
 
+  it('a bad helper setting turns off only the helpers; a cap below one call is reported', async () => {
+    const { helpersOffReason, draftsOffReason } = await import('../src/starter/setup.js');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ready = { ...BASE, STARTER_AI_KEY: 'k', STARTER_AI_MODEL: 'm', STARTER_AI_PRICE_INPUT_PER_MTOK: '2', STARTER_AI_PRICE_OUTPUT_PER_MTOK: '10', STARTER_AI_MAX_USD_PER_DRAFT: '0.5', STARTER_AI_MONTHLY_USD: '10', STARTER_AI_HELPER_MAX_CALLS: '5', STARTER_AI_HELPER_MAX_USD: '0.05' };
+    const bad = loadConfig({ ...ready, STARTER_AI_HELPER_TIMEOUT_MS: '45000' });
+    expect(draftsOffReason(bad)).toBeNull();
+    expect(helpersOffReason(bad)).toBe('helpers switched off');
+    expect(helpersOffReason(loadConfig({ ...ready, STARTER_AI_HELPER_MAX_USD: '0.001' }))).toMatch(/^misconfigured/);
+  });
+
   it('accepts the kill switch in any case', () => {
     expect(loadConfig({ ...BASE, STARTER_AI_DRAFTS: ' OFF ' }).STARTER_AI_DRAFTS).toBe('off');
   });

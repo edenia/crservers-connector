@@ -148,7 +148,7 @@ export class StarterHelpers {
     const j = out.json as Record<string, unknown>;
     if (input.field === 'hours') {
       const hours = Array.isArray(j.hours) ? (j.hours as NonNullable<Facts['hours']>) : [];
-      if (!hours.length || !this.validFacts({ hours })) {
+      if (!hours.length || !this.validFacts({ hours }) || !hoursFromAnswer(hours, text)) {
         out.done('rejected');
         return { outcome: 'rejected' };
       }
@@ -193,7 +193,13 @@ export class StarterHelpers {
     if (!s.enabled || !this.d.provider) return none('off');
     const provider = this.d.provider;
     const worst = ((Math.ceil((r.system.length + r.user.length + JSON.stringify(r.schema).length) / 3) + 200) * s.priceInPerMTok + s.maxOutputTokens * s.priceOutPerMTok) / 1e6;
-    const claim = await this.d.ledger.claimHelper({ serviceId, kind, provider: provider.name, model: provider.model, reservedUsd: worst, monthlyLimitUsd: s.monthlyUsd, maxCalls: s.maxCallsPerService, maxUsd: s.maxUsdPerService });
+    let claim: Awaited<ReturnType<DraftLedger['claimHelper']>>;
+    try {
+      claim = await this.d.ledger.claimHelper({ serviceId, kind, provider: provider.name, model: provider.model, reservedUsd: worst, monthlyLimitUsd: s.monthlyUsd, maxCalls: s.maxCallsPerService, maxUsd: s.maxUsdPerService });
+    } catch {
+      // The ledger is down: the helper is never required, so answer "failed" and let the conversation go on.
+      return none('failed');
+    }
     if (!claim.ok) {
       if (claim.reason === 'monthly_limit') this.d.alert?.({ spentUsd: claim.spent, limitUsd: s.monthlyUsd, level: 'stop' });
       return none(claim.reason);
@@ -224,7 +230,7 @@ export class StarterHelpers {
     cost = round6(cost + (inTok * s.priceInPerMTok + outTok * s.priceOutPerMTok) / 1e6);
     const record = (outcome: HelperOutcome) => {
       void this.d.ledger
-        .finish(claim.id, { outcome: outcome === 'ai' ? 'ai' : 'failed', costUsd: cost, inputTokens: inTok, outputTokens: outTok, slots: null, facts: null })
+        .finish(claim.id, { outcome: outcome === 'ai' ? 'ai' : outcome === 'rejected' ? 'rejected' : 'failed', costUsd: cost, inputTokens: inTok, outputTokens: outTok, slots: null, facts: null })
         .catch(() => undefined);
       log({ service_id: serviceId, action: kind, provider: provider.name, model: provider.model, input_tokens: inTok, output_tokens: outTok, cost_usd: cost, outcome, ...(error ? { error } : {}) });
       const warnAt = s.monthlyUsd * 0.8;
@@ -258,5 +264,25 @@ const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCas
 /** Every word of `value` appears in the owner's answer (the address parser may only copy). */
 function wordsFrom(value: string, answer: string): boolean {
   const have = new Set(fold(answer).match(/[\p{L}\p{N}]+/gu) ?? []);
-  return (fold(value).match(/[\p{L}\p{N}]+/gu) ?? []).every((w) => have.has(w));
+  const words = fold(value).match(/[\p{L}\p{N}]+/gu) ?? [];
+  return words.length > 0 && words.every((w) => have.has(w));
+}
+
+/**
+ * Parsed hours must come from the answer: every opening and closing hour is a number the owner wrote (as 12- or
+ * 24-hour time), or noon / midnight when the answer says so, and a span ends after it starts (24:00 = midnight).
+ * "abrimos siempre" or "según la temporada" give no hours at all.
+ */
+export function hoursFromAnswer(hours: NonNullable<Facts['hours']>, answer: string): boolean {
+  const a = fold(answer);
+  const nums = new Set((a.match(/\d{1,2}/g) ?? []).map(Number));
+  const noon = /medio ?dia|mediodia|noon|12 ?m\b/.test(a);
+  const midnight = /medianoche|midnight|24 ?h/.test(a);
+  const fromAnswer = (hhmm: string) => {
+    const h = Number(hhmm.slice(0, 2));
+    if (h === 12 && (noon || nums.has(12))) return true;
+    if ((h === 0 || h === 24) && (midnight || nums.has(12) || nums.has(24) || nums.has(0))) return true;
+    return nums.has(h) || (h > 12 && nums.has(h - 12));
+  };
+  return hours.every((x) => fromAnswer(x.open) && fromAnswer(x.close) && (x.close === '24:00' || x.close > x.open));
 }

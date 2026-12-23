@@ -9,7 +9,7 @@ import type { Facts, GivenSlots } from './templates.js';
  * twice nor pass the monthly limit together. The real cost replaces the reservation when the draft ends.
  */
 
-export type DraftOutcome = 'ai' | 'partial' | 'failed';
+export type DraftOutcome = 'ai' | 'partial' | 'failed' | 'rejected';
 
 export interface StoredDraft {
   outcome: DraftOutcome | 'pending';

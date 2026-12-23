@@ -143,6 +143,20 @@ describe('overwrite guard and bookkeeping', () => {
     expect(await core.listReleases(site.id)).toEqual([]);
   });
 
+  it('a terminate or owner change while the draft runs: nothing is published and the texts are not kept', async () => {
+    const slow = new Fake();
+    const orig = slow.call.bind(slow);
+    slow.call = async (req: DraftRequest) => {
+      if (slow.calls === 0) await store.forgetService(site.serviceId); // the event arrives during the draft
+      return orig(req);
+    };
+    const drafter = new StarterDrafter({ renderer: r, ledger, provider: slow, settings: { enabled: true, maxOutputTokens: 4000, maxUsdPerDraft: 0.5, monthlyUsd: 10, timeoutMs: 2000, priceInPerMTok: 4, priceOutPerMTok: 20 } });
+    const s2 = new StarterSiteService({ renderer: r, core, drafter, ledger, store, lock: memoryServiceLock() });
+    await expect(s2.publish({ site, fs, facts: facts() })).rejects.toMatchObject({ code: 'site_frozen' });
+    expect(await core.listReleases(site.id)).toEqual([]);
+    expect(store.rows.size).toBe(0);
+  });
+
   it('a check while a publish runs answers busy instead of reading a half-written site', async () => {
     let release!: () => void;
     const gate = new Promise<void>((ok) => (release = ok));

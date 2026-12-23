@@ -29,6 +29,7 @@ const claim = (l: PgDraftLedger, serviceId: number, reservedUsd = 0.1, staff = f
 describe('starter_drafts (Postgres)', () => {
   it('one claim per service and staff flag, even in parallel; real cost replaces the reservation', async () => {
     const l = new PgDraftLedger(pool);
+    await pool.query(`INSERT INTO sites (id, service_id, domain, ftp_host, ftp_user, ftp_password_enc) VALUES ($1, 100, 'b.example', 'h', 'u', 'x')`, [randomUUID()]);
     const out = await Promise.all([1, 2, 3].map(() => claim(l, 100)));
     expect(out.filter((c) => c.ok)).toHaveLength(1);
     expect(out.filter((c) => !c.ok && c.reason === 'used')).toHaveLength(2);
@@ -58,6 +59,68 @@ describe('starter_drafts (Postgres)', () => {
   });
 });
 
+describe('a forget during an in-flight draft or publish', () => {
+  const addSite = async (serviceId: number) => {
+    const site = randomUUID();
+    await pool.query(`INSERT INTO sites (id, service_id, domain, ftp_host, ftp_user, ftp_password_enc) VALUES ($1, $2, $3, 'h', 'u', 'x')`, [site, serviceId, `s${serviceId}.example`]);
+    return site;
+  };
+  const state = (site: string, serviceId: number) => ({ siteId: site, serviceId, template: 'general', facts, given: { es: { a: 'b' } }, files: {}, releaseId: randomUUID(), releaseNumber: 1 });
+
+  it('terminate: the late draft and publish writes do not bring the texts back', async () => {
+    const site = await addSite(800);
+    const l = new PgDraftLedger(pool);
+    const s = new PgStarterStore(pool);
+    const startedAt = await s.now();
+    const c = await claim(l, 800);
+    await pool.query(`UPDATE sites SET status = 'frozen' WHERE service_id = 800`);
+    await s.forgetService(800);
+    if (c.ok) await l.finish(c.id, { outcome: 'ai', costUsd: 0.01, inputTokens: 1, outputTokens: 1, slots: { es: { a: 'b' } }, facts });
+    expect(await l.get(800, false)).toEqual({ outcome: 'ai', slots: null, facts: null }); // counted, texts not kept
+    expect(await s.put(state(site, 800), startedAt)).toBe(false);
+    expect(await s.get(site)).toBeNull();
+  });
+
+  it('owner change: nothing of the old owner\'s draft or publish is kept for the new owner', async () => {
+    const site = await addSite(801);
+    const l = new PgDraftLedger(pool);
+    const s = new PgStarterStore(pool);
+    const startedAt = await s.now();
+    const c = await claim(l, 801);
+    await s.forgetService(801, { releaseDraft: true }); // revoke: the site stays active
+    if (c.ok) await l.finish(c.id, { outcome: 'ai', costUsd: 0.01, inputTokens: 1, outputTokens: 1, slots: { es: { a: 'b' } }, facts });
+    expect((await pool.query('SELECT slots, facts FROM starter_drafts WHERE service_id = 801')).rows[0]).toEqual({ slots: null, facts: null });
+    expect(await s.put(state(site, 801), startedAt)).toBe(false);
+    expect(await s.get(site)).toBeNull();
+    // A publish the new owner starts afterwards saves as usual.
+    expect(await s.put(state(site, 801), await s.now())).toBe(true);
+  });
+
+  it('suspend (no forget): the publish that went live still records its state, so the site stays updatable', async () => {
+    const site = await addSite(802);
+    const s = new PgStarterStore(pool);
+    const startedAt = await s.now();
+    await pool.query(`UPDATE sites SET status = 'frozen' WHERE service_id = 802`);
+    expect(await s.put(state(site, 802), startedAt)).toBe(true);
+    expect(await s.get(site)).not.toBeNull();
+  });
+
+  it('a late write waits for a forget that holds the service lock, then sees it', async () => {
+    const site = await addSite(803);
+    const s = new PgStarterStore(pool);
+    const startedAt = await s.now();
+    const c = await pool.connect();
+    await c.query('BEGIN');
+    await c.query('SELECT pg_advisory_xact_lock(727006, 803)');
+    await c.query("INSERT INTO starter_forgets (service_id, at) VALUES (803, clock_timestamp())");
+    const write = s.put(state(site, 803), startedAt);
+    await new Promise((ok) => setTimeout(ok, 100));
+    await c.query('COMMIT');
+    c.release();
+    expect(await write).toBe(false);
+  });
+});
+
 describe('helper calls (Postgres)', () => {
   it('count against the per-service cap and the month, never as the service\'s draft', async () => {
     const l = new PgDraftLedger(pool);
@@ -78,15 +141,19 @@ describe('starter_sites (Postgres)', () => {
     await pool.query(`INSERT INTO sites (id, service_id, domain, ftp_host, ftp_user, ftp_password_enc) VALUES ($1, 300, 'a.example', 'h', 'u', 'x')`, [site]);
     const s = new PgStarterStore(pool);
     const state = { siteId: site, serviceId: 300, template: 'general', facts, given: {}, files: { 'index.html': 'abc' }, releaseId: randomUUID(), releaseNumber: 1 };
-    await s.put(state);
-    await s.put({ ...state, releaseNumber: 2 });
+    await s.put(state, await s.now());
+    await s.put({ ...state, releaseNumber: 2 }, await s.now());
     expect(await s.get(site)).toEqual({ ...state, releaseNumber: 2 });
     const l = new PgDraftLedger(pool);
     const c = await claim(l, 300);
     if (c.ok) await l.finish(c.id, { outcome: 'ai', costUsd: 0.01, inputTokens: 1, outputTokens: 1, slots: { es: { a: 'b' } }, facts });
+    // Terminated: state and texts go, but the one draft stays used (a re-created service gets no second draft).
     await s.forgetService(300);
     expect(await s.get(site)).toBeNull();
-    // Released: a new owner can get a draft; the cost still counts toward the month.
+    expect(await l.get(300, false)).toEqual({ outcome: 'ai', slots: null, facts: null });
+    expect(await claim(l, 300)).toMatchObject({ ok: false, reason: 'used' });
+    // Owner change: released, so the new owner can get a draft; the cost still counts toward the month.
+    await s.forgetService(300, { releaseDraft: true });
     expect(await l.get(300, false)).toBeNull();
     expect((await claim(l, 300)).ok).toBe(true);
   });

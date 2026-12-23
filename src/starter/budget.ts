@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
+import { inServiceTx } from './servicetx.js';
 import type { Facts, GivenSlots } from './templates.js';
 
 /**
@@ -115,10 +116,17 @@ export class PgDraftLedger implements DraftLedger {
   }
 
   async finish(id: string, f: DraftFinish): Promise<void> {
-    await this.pool.query(
-      `UPDATE starter_drafts SET outcome = $2, cost_usd = $3, input_tokens = $4, output_tokens = $5, slots = $6, facts = $7, finished_at = now() WHERE id = $1`,
+    const serviceId = (await this.pool.query('SELECT service_id FROM starter_drafts WHERE id = $1', [id])).rows[0]?.service_id;
+    if (serviceId === undefined) return;
+    await inServiceTx(this.pool, serviceId, (c) => c.query(
+      // Texts and facts are kept unless the service's starter data was forgotten (terminate or owner change) after
+      // this draft was claimed: a late write never brings back what a forget removed. Cost and outcome always count.
+      `UPDATE starter_drafts d SET outcome = $2, cost_usd = $3, input_tokens = $4, output_tokens = $5,
+         slots = CASE WHEN NOT gone.yes THEN $6::jsonb END, facts = CASE WHEN NOT gone.yes THEN $7::jsonb END, finished_at = now()
+       FROM (SELECT EXISTS (SELECT 1 FROM starter_drafts x JOIN starter_forgets f ON f.service_id = x.service_id WHERE x.id = $1 AND f.at >= x.created_at) AS yes) gone
+       WHERE d.id = $1`,
       [id, f.outcome, f.costUsd, f.inputTokens, f.outputTokens, f.slots ? JSON.stringify(f.slots) : null, f.slots && f.facts ? JSON.stringify(f.facts) : null],
-    );
+    ));
   }
 
   async release(id: string): Promise<void> {

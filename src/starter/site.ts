@@ -7,6 +7,7 @@ import type { Site } from '../sites.js';
 import type { DraftLedger } from './budget.js';
 import { factsForDraft, shownSlots } from './prompt.js';
 import { stripMarkup } from './sanitize.js';
+import { inServiceTx } from './servicetx.js';
 import { checkText, indexFacts } from './validate.js';
 import type { Drafter, DraftResult } from './draft.js';
 import { type Facts, type GivenSlots, type Lang, type LangTexts, type Renderer, type Template } from './templates.js';
@@ -50,9 +51,19 @@ export interface StarterState {
 
 export interface StarterStore {
   get(siteId: string): Promise<StarterState | null>;
-  put(s: StarterState): Promise<void>;
-  /** A terminated service: its stored facts and texts go (src/auth/events.ts). */
-  forgetService(serviceId: number): Promise<void>;
+  put(s: StarterState, startedAt: Date): Promise<boolean>;
+  /**
+   * A terminated service or an owner change (src/auth/events.ts): the stored facts and texts go. Only an owner
+   * change (`releaseDraft`) frees the client draft for the new owner; a terminated service that is re-created
+   * keeps its one draft used.
+   */
+  forgetService(serviceId: number, opts?: { releaseDraft?: boolean }): Promise<void>;
+  /** The store's clock: a publish takes it when it starts, and passes it to put. */
+  now(): Promise<Date>;
+  /** Whether the service's starter data was forgotten (terminate or owner change) at or after `at`. */
+  forgottenSince(serviceId: number, at: Date): Promise<boolean>;
+  /** The site's status as stored now (the caller's copy may be stale). */
+  siteActive(siteId: string): Promise<boolean>;
 }
 
 export class PgStarterStore implements StarterStore {
@@ -63,19 +74,43 @@ export class PgStarterStore implements StarterStore {
     return r ? { siteId: r.site_id, serviceId: r.service_id, template: r.template, facts: r.facts, given: r.given, files: r.files, releaseId: r.release_id, releaseNumber: r.release_number } : null;
   }
 
-  async put(s: StarterState): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO starter_sites (site_id, service_id, template, facts, given, files, release_id, release_number) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+  /**
+   * Saves the starter state, unless the service's starter data was forgotten (terminate or owner change) after the
+   * publish started: a late write never brings back what a forget removed. A suspend (no forget) does not block
+   * it. Returns whether it was saved.
+   */
+  async put(s: StarterState, startedAt: Date): Promise<boolean> {
+    const r = await inServiceTx(this.pool, s.serviceId, (c) => c.query(
+      `INSERT INTO starter_sites (site_id, service_id, template, facts, given, files, release_id, release_number)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE NOT EXISTS (SELECT 1 FROM starter_forgets WHERE service_id = $2 AND at >= $9)
        ON CONFLICT (site_id) DO UPDATE SET template = EXCLUDED.template, facts = EXCLUDED.facts, given = EXCLUDED.given, files = EXCLUDED.files,
          release_id = EXCLUDED.release_id, release_number = EXCLUDED.release_number, updated_at = now()`,
-      [s.siteId, s.serviceId, s.template, JSON.stringify(s.facts), JSON.stringify(s.given), JSON.stringify(s.files), s.releaseId, s.releaseNumber],
-    );
+      [s.siteId, s.serviceId, s.template, JSON.stringify(s.facts), JSON.stringify(s.given), JSON.stringify(s.files), s.releaseId, s.releaseNumber, startedAt],
+    ));
+    return (r.rowCount ?? 0) > 0;
   }
 
-  async forgetService(serviceId: number): Promise<void> {
-    await this.pool.query('DELETE FROM starter_sites WHERE service_id = $1', [serviceId]);
-    // The texts go; the client draft is released so a new owner can get one (its cost stays in the month).
-    await this.pool.query('UPDATE starter_drafts SET slots = NULL, facts = NULL, released_at = COALESCE(released_at, CASE WHEN staff THEN released_at ELSE now() END) WHERE service_id = $1', [serviceId]);
+  async now(): Promise<Date> {
+    return (await this.pool.query('SELECT now() AS t')).rows[0].t;
+  }
+
+  async forgottenSince(serviceId: number, at: Date): Promise<boolean> {
+    return (await this.pool.query('SELECT 1 FROM starter_forgets WHERE service_id = $1 AND at >= $2', [serviceId, at])).rowCount! > 0;
+  }
+
+  async siteActive(siteId: string): Promise<boolean> {
+    return (await this.pool.query(`SELECT 1 FROM sites WHERE id = $1 AND status = 'active'`, [siteId])).rowCount! > 0;
+  }
+
+  async forgetService(serviceId: number, opts: { releaseDraft?: boolean } = {}): Promise<void> {
+    await inServiceTx(this.pool, serviceId, async (c) => {
+      // clock_timestamp: later than now() of any draft or publish that started before this forget.
+      await c.query('INSERT INTO starter_forgets (service_id, at) VALUES ($1, clock_timestamp()) ON CONFLICT (service_id) DO UPDATE SET at = EXCLUDED.at', [serviceId]);
+      await c.query('DELETE FROM starter_sites WHERE service_id = $1', [serviceId]);
+      await c.query('UPDATE starter_drafts SET slots = NULL, facts = NULL WHERE service_id = $1', [serviceId]);
+      // Owner change: the client draft is released so the new owner can get one (its cost stays in the month).
+      if (opts.releaseDraft) await c.query('UPDATE starter_drafts SET released_at = now() WHERE service_id = $1 AND NOT staff AND released_at IS NULL', [serviceId]);
+    });
   }
 }
 
@@ -84,11 +119,26 @@ export class MemoryStarterStore implements StarterStore {
   async get(siteId: string) {
     return this.rows.get(siteId) ?? null;
   }
-  async put(s: StarterState) {
+  readonly forgets = new Map<number, Date>();
+  async put(s: StarterState, startedAt: Date) {
+    const f = this.forgets.get(s.serviceId);
+    if (f && f >= startedAt) return false;
     this.rows.set(s.siteId, structuredClone(s));
+    return true;
   }
-  async forgetService(serviceId: number) {
+  async forgetService(serviceId: number, _opts?: { releaseDraft?: boolean }) {
+    this.forgets.set(serviceId, new Date());
     for (const [k, v] of this.rows) if (v.serviceId === serviceId) this.rows.delete(k);
+  }
+  async now() {
+    return new Date();
+  }
+  async forgottenSince(serviceId: number, at: Date) {
+    const f = this.forgets.get(serviceId);
+    return Boolean(f && f >= at);
+  }
+  async siteActive(_siteId: string) {
+    return true;
   }
 }
 
@@ -215,6 +265,10 @@ export class StarterSiteService {
     let facts = input.facts;
     if (site.status !== 'active') throw new StarterError('site_frozen', 'Publishing is paused for this service');
     return this.d.lock(site.serviceId, async () => {
+      // A forget (terminate or owner change) after this moment wins over this publish's late writes.
+      const startedAt = await this.d.store.now();
+      // The caller's copy of the site may be stale: read its status again, now that the publish holds the lock.
+      if (!(await this.d.store.siteActive(site.id))) throw new StarterError('site_frozen', 'Publishing is paused for this service');
       const tpl = this.d.renderer.loadTemplate(facts.template);
       const checked = await this.classify(site, fs);
       const { kind, state, live } = checked;
@@ -270,6 +324,13 @@ export class StarterSiteService {
         throw new StarterError('not_placeholder', 'The site changed while the starter site was being prepared');
       }
 
+      // Terminated or changed owner while the texts were prepared (the AI draft can take seconds): publish nothing,
+      // and clear what the draft may have stored after the forget (its row was claimed after this publish started).
+      if (await this.d.store.forgottenSince(site.serviceId, startedAt)) {
+        await this.d.store.forgetService(site.serviceId);
+        throw new StarterError('site_frozen', 'The service was terminated or changed owner while the starter site was prepared');
+      }
+
       const draft = await this.d.core.startDraft(site.id, fs, STARTER_RELEASE_BY);
       try {
         const wrote = await this.d.core.writeFiles(draft.id, site.id, fs, [...files].map(([path, content]) => ({ path, content, baseHash: again.hashes.get(path) ?? '' })), STARTER_DRAFT_BY);
@@ -294,7 +355,12 @@ export class StarterSiteService {
           releaseId: release.id,
           releaseNumber: release.number,
         };
-        await this.d.store.put(record).catch(() => this.d.store.put(record)).catch((e: Error) => bookkeepingFailed('starter_state_save_failed', site.serviceId, e));
+        const saved = await this.d.store.put(record, startedAt).catch(() => this.d.store.put(record, startedAt)).catch((e: Error) => {
+          bookkeepingFailed('starter_state_save_failed', site.serviceId, e);
+          return true;
+        });
+        // The service was terminated or changed owner while this publish ran: its starter data stays forgotten.
+        if (!saved) bookkeepingFailed('starter_state_skipped_forgotten', site.serviceId, new Error('forgotten during the publish'));
         await this.d.audit
           ?.add(site.id, input.staff ? STARTER_DRAFT_BY : 'owner', 'starter_site', { release: release.number, template: facts.template, template_version: tpl.manifest.version, languages: facts.languages, draft: usedAi ? 'ai' : 'plain', mode, staff: Boolean(input.staff) })
           .catch((e: Error) => bookkeepingFailed('starter_audit_failed', site.serviceId, e));

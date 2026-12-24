@@ -45,6 +45,8 @@ export interface DeployCoreOptions {
   maxDraftBytes?: number;
   maxDraftFiles?: number;
   now?: () => Date;
+  /** Waits between attempts to put files back after a publish lost its connection. */
+  restoreDelaysMs?: number[];
 }
 
 export interface FileInput {
@@ -147,6 +149,15 @@ function fingerprint(e: SiteEntry): string {
   return `${e.size}:${e.modified}`;
 }
 
+/** Whether the site's server can't be reached (as `isUnavailable`, which imports this file). */
+function unreachable(e: unknown): boolean {
+  return e instanceof DeployError && e.code === 'unavailable';
+}
+
+function tempName(path: string): string {
+  return joinPath(dirOf(path), `.crs-tmp-${randomBytes(6).toString('hex')}-${baseOf(path)}`);
+}
+
 function joinPath(dir: string, name: string): string {
   return dir ? `${dir}/${name}` : name;
 }
@@ -164,10 +175,12 @@ export class DeployCore {
   private readonly maxDraftBytes: number;
   private readonly maxDraftFiles: number;
   private readonly now: () => Date;
+  private readonly restoreDelaysMs: number[];
   private readonly siteLocks = new Map<string, Promise<unknown>>();
   private readonly draftLocks = new Map<string, Promise<unknown>>();
 
   constructor(opts: DeployCoreOptions) {
+    this.restoreDelaysMs = opts.restoreDelaysMs ?? [1_000, 3_000, 10_000];
     this.drafts = opts.drafts;
     this.releases = opts.releases;
     this.blobs = opts.blobs;
@@ -285,7 +298,7 @@ export class DeployCore {
         results.push({ path, ok: true });
       } catch (e) {
         // The server can't be reached: the remaining files would only wait for it again.
-        if (e instanceof DeployError && e.code === 'unavailable') down = e.message;
+        if (unreachable(e)) down = (e as Error).message;
         results.push({ path, ok: false, error: down ?? (e as Error).message });
       }
     }
@@ -323,7 +336,7 @@ export class DeployCore {
         results.push({ path, ok: true });
       } catch (e) {
         // The server can't be reached: the remaining files would only wait for it again.
-        if (e instanceof DeployError && e.code === 'unavailable') down = e.message;
+        if (unreachable(e)) down = (e as Error).message;
         results.push({ path, ok: false, error: down ?? (e as Error).message });
       }
     }
@@ -567,7 +580,9 @@ export class DeployCore {
         const st = await fs.stat(path);
         const cur = st ? await fs.read(path) : null;
         live.set(path, cur);
-        if ((cur ? sha256(cur) : null) !== want) drift.push(path);
+        const now = cur ? sha256(cur) : null;
+        // A file already in the state this revert restores is no obstacle (a half-applied publish leaves both kinds).
+        if (now !== want && now !== target.get(path)!.beforeHash) drift.push(path);
       }
       if (drift.length) throw new DeployError('drift', 'These files were changed outside the connector since; revert refused', drift.sort());
 
@@ -586,7 +601,8 @@ export class DeployCore {
   /**
    * Saves the revert record, applies the change in two phases and records the release.
    * Phase 1 uploads to temporary names (failure = nothing live changed). Phase 2 renames
-   * into place and deletes last; on failure the already-applied paths are restored.
+   * into place and deletes last; on failure the already-applied paths are restored. What can't be restored (the
+   * server stays unreachable) is recorded as a release, so its previous version is kept and can be undone.
    */
   private async commit(
     siteId: string,
@@ -615,7 +631,7 @@ export class DeployCore {
     const temps: [tmp: string, path: string][] = [];
     try {
       for (const [path, data] of writes) {
-        const tmp = joinPath(dirOf(path), `.crs-tmp-${randomBytes(6).toString('hex')}-${baseOf(path)}`);
+        const tmp = tempName(path);
         await fs.write(tmp, data);
         temps.push([tmp, path]);
       }
@@ -626,29 +642,45 @@ export class DeployCore {
     }
 
     // Phase 2: rename into place, delete last.
-    const applied: string[] = [];
+    // `attempted` before the command, `applied` after its answer: when the connection drops in between, the server
+    // may have done it, so that file is checked and put back too.
+    const attempted = new Set<string>();
+    const applied = new Set<string>();
     try {
       for (const [tmp, path] of temps) {
+        attempted.add(path);
         await fs.rename(tmp, path);
-        applied.push(path);
+        applied.add(path);
       }
       for (const path of deletes) {
-        if (await fs.stat(path)) await fs.remove(path);
-        applied.push(path);
+        if (!(await fs.stat(path))) continue;
+        attempted.add(path);
+        await fs.remove(path);
       }
     } catch (e) {
-      const restoreErrors = await this.restore(fs, files.filter((f) => applied.includes(f.path)));
-      await this.removeQuietly(fs, temps.filter(([, p]) => !applied.includes(p)).map(([t]) => t));
-      await this.deleteBlobs(files);
-      const tail = restoreErrors.length ? ` Restore failed for: ${restoreErrors.join(', ')}` : ' Changes already applied were rolled back.';
-      throw new DeployError('publish_failed', `Publish failed (${(e as Error).message}).${tail}`, restoreErrors);
+      const stuck = await this.restore(fs, files.filter((f) => attempted.has(f.path)));
+      await this.removeQuietly(fs, temps.filter(([, p]) => !applied.has(p)).map(([t]) => t));
+      await this.deleteBlobs(files.filter((f) => !stuck.includes(f)));
+      const why = `Publish failed (${(e as Error).message}).`;
+      if (!stuck.length) throw new DeployError('publish_failed', `${why} Changes already applied were rolled back.`);
+      const kept = await this.record(siteId, releaseId, cause, byApp, stuck);
+      throw new DeployError(
+        'publish_failed',
+        `${why} These files may already have the new version and could not be put back. Their previous versions are kept as release #${kept.number}: when the site's server answers again, tell the user and revert release #${kept.number}`,
+        stuck.map((f) => f.path),
+      );
     }
 
+    const release = await this.record(siteId, releaseId, cause, byApp, files);
+    await this.removeEmptiedDirs(fs, deletes);
+    return release;
+  }
+
+  private async record(siteId: string, id: string, cause: Release['cause'], byApp: string, files: ReleaseFile[]): Promise<Release> {
     const latest = (await this.releases.list(siteId))[0];
-    const release: Release = { id: releaseId, siteId, number: (latest?.number ?? 0) + 1, createdAt: this.now(), cause, byApp, files };
+    const release: Release = { id, siteId, number: (latest?.number ?? 0) + 1, createdAt: this.now(), cause, byApp, files };
     await this.releases.add(release);
     for (const old of await this.releases.prune(siteId, this.keepReleases)) await this.deleteBlobs(old.files);
-    await this.removeEmptiedDirs(fs, deletes);
     return release;
   }
 
@@ -683,21 +715,46 @@ export class DeployCore {
     }
   }
 
-  private async restore(fs: SiteFs, files: ReleaseFile[]): Promise<string[]> {
-    const failed: string[] = [];
-    for (const f of files) {
-      try {
-        if (f.beforeBlob) await fs.write(f.path, await this.blobs.get(f.beforeBlob));
-        else if (await fs.stat(f.path)) await fs.remove(f.path);
-      } catch {
-        failed.push(f.path);
+  /** Puts files back as they were, trying again for a while when the connection is the problem. Returns the ones it couldn't. */
+  private async restore(fs: SiteFs, files: ReleaseFile[]): Promise<ReleaseFile[]> {
+    let left = files;
+    for (let round = 0; ; round++) {
+      const failed: ReleaseFile[] = [];
+      let down = false;
+      for (const f of left) {
+        try {
+          if (down) failed.push(f);
+          else await this.putBack(fs, f);
+        } catch (e) {
+          failed.push(f);
+          down = unreachable(e);
+        }
       }
+      left = failed;
+      if (!left.length || !down || round >= this.restoreDelaysMs.length) return left;
+      await new Promise((ok) => setTimeout(ok, this.restoreDelaysMs[round]));
     }
-    return failed;
+  }
+
+  private async putBack(fs: SiteFs, f: ReleaseFile): Promise<void> {
+    const cur = (await fs.stat(f.path)) ? sha256(await fs.read(f.path)) : null;
+    // Already as before, or changed by someone else in the meantime: not ours to touch.
+    if (cur === f.beforeHash || (cur !== null && cur !== f.afterHash)) return;
+    if (!f.beforeBlob) return fs.remove(f.path);
+    // Through a temporary name, so a connection cut here can't leave half a file.
+    const tmp = tempName(f.path);
+    await fs.write(tmp, await this.blobs.get(f.beforeBlob));
+    await fs.rename(tmp, f.path);
   }
 
   private async removeQuietly(fs: SiteFs, paths: string[]): Promise<void> {
-    for (const p of paths) await fs.remove(p).catch(() => undefined);
+    for (const p of paths) {
+      try {
+        await fs.remove(p);
+      } catch (e) {
+        if (unreachable(e)) return; // the rest would each wait for the same server
+      }
+    }
   }
 
   private async deleteBlobs(files: ReleaseFile[]): Promise<void> {

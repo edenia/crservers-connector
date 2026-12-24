@@ -1,3 +1,4 @@
+import { isUnavailable } from './ftplimit.js';
 import type { SiteFs } from './sitefs.js';
 
 /**
@@ -29,7 +30,8 @@ export async function readContactForm(fs: SiteFs): Promise<ContactForm | null> {
     if (!php || php.type !== 'file') return null;
     const version = typeof c.version === 'string' && VERSION_RE.test(c.version) ? c.version.replace(/^v/, '') : 'unknown';
     return { version, endpoint: '/contact.php' };
-  } catch {
+  } catch (e) {
+    if (isUnavailable(e)) throw e; // "none" must be true, not a failed connection
     return null;
   }
 }

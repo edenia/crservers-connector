@@ -1,14 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error ftp-srv ships no types we rely on
 import { FtpSrv } from 'ftp-srv';
-import { DeployCore } from '../src/deploy/core.js';
+import { DeployCore, DeployError } from '../src/deploy/core.js';
 import { FtpSiteFs } from '../src/deploy/ftpfs.js';
 import { FtpSlots, MAX_FTP_PER_HOST } from '../src/deploy/ftplimit.js';
+import { readContactForm } from '../src/deploy/components.js';
+import { readDeployMarker } from '../src/deploy/deploymarker.js';
 import { readSiteGuide } from '../src/deploy/siteguide.js';
+import { SITE_GUIDE } from '../src/deploy/paths.js';
 import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../src/deploy/stores.js';
 
 /**
@@ -29,6 +32,10 @@ let refuseNext = 0;
 /** Like the hosting server's MaxInstances: connections above this are refused. */
 let serverMax = Infinity;
 let refused = 0;
+/** Passive data ports that nobody listens on. */
+let noData = false;
+/** Sees every server answer; true drops the connection before the client gets it. */
+let lose: ((answer: string) => boolean) | null = null;
 /** Sees every command; true cuts the connection instead of passing it on. */
 let cut: ((command: string) => boolean) | null = null;
 
@@ -50,7 +57,11 @@ beforeAll(async () => {
     peak = Math.max(peak, ++open);
     const s = connect(back, '127.0.0.1');
     s.on('error', noop);
-    s.pipe(c);
+    s.on('data', (d) => {
+      const t = d.toString();
+      if (lose?.(t)) return void c.destroy();
+      c.write(noData ? t.replace(/\(\|\|\|\d+\|\)/, '(|||1|)').replace(/\((\d+,\d+,\d+,\d+),\d+,\d+\)/, '($1,0,1)') : d);
+    });
     c.on('data', (d) => {
       if (cut?.(d.toString())) return void c.destroy();
       s.write(d);
@@ -76,11 +87,13 @@ beforeEach(() => {
   refuseNext = 0;
   serverMax = Infinity;
   refused = 0;
+  noData = false;
+  lose = null;
   cut = null;
 });
 
 const site = (slots?: FtpSlots) => new FtpSiteFs({ host: '127.0.0.1', port, user: 'u', password: 'p', secure: false }, slots);
-const newCore = () => new DeployCore({ drafts: new MemoryDraftStore(), releases: new MemoryReleaseStore(), blobs: new MemoryBlobStore() });
+const newCore = () => new DeployCore({ drafts: new MemoryDraftStore(), releases: new MemoryReleaseStore(), blobs: new MemoryBlobStore(), restoreDelaysMs: [20, 20] });
 const live = (p: string) => (existsSync(join(root, p)) ? readFileSync(join(root, p), 'utf8') : null);
 const unavailable = { code: 'unavailable' };
 
@@ -104,8 +117,8 @@ describe('FTP connections per hosting server', () => {
   });
 
   it('never gives out more places than the limit, in order, and counts each server apart', async () => {
-    const slots = new FtpSlots(2, 5_000, 60_000);
-    const h = () => ({ idleMs: () => 0, yieldSlot: () => undefined });
+    const slots = new FtpSlots(2, 2, 5_000, 60_000);
+    const h = () => ({ site: 'x', idleMs: () => 0, yieldSlot: () => undefined });
     const [a, b, c, d, other] = [h(), h(), h(), h(), h()];
     const got: string[] = [];
     await slots.acquire('one', a);
@@ -123,8 +136,22 @@ describe('FTP connections per hosting server', () => {
     expect(got).toEqual(['c', 'd']);
   });
 
+  it('one site cannot take every place: another site gets in at once', async () => {
+    const slots = new FtpSlots(3, 2, 5_000, 60_000);
+    const h = (site: string) => ({ site, idleMs: () => 0, yieldSlot: () => undefined });
+    const a1 = h('a');
+    await slots.acquire('one', a1);
+    await slots.acquire('one', h('a'));
+    let third = false;
+    const wait = slots.acquire('one', h('a')).then(() => (third = true));
+    await slots.acquire('one', h('b')); // at once, past the waiting call of site a
+    expect(third).toBe(false);
+    slots.release('one', a1);
+    await wait;
+  });
+
   it('a call that never gets its turn fails with "try again", and the place is free afterwards', async () => {
-    const slots = new FtpSlots(1, 60, 60_000);
+    const slots = new FtpSlots(1, 1, 60, 60_000);
     const a = site(slots);
     const b = site(slots);
     await a.read('index.html');
@@ -135,7 +162,7 @@ describe('FTP connections per hosting server', () => {
   });
 
   it('an idle connection gives its place to a waiting call, and reconnects when used again', async () => {
-    const slots = new FtpSlots(1, 5_000, 40);
+    const slots = new FtpSlots(1, 1, 5_000, 40);
     const a = site(slots);
     const b = site(slots);
     await a.read('index.html'); // now idle, as while it waits for a draft lock that b's call holds
@@ -145,7 +172,7 @@ describe('FTP connections per hosting server', () => {
   });
 
   it('refused connections do not use up places, and a closed site opens no new connection', async () => {
-    const slots = new FtpSlots(1, 100, 60_000);
+    const slots = new FtpSlots(1, 1, 100, 60_000);
     const a = site(slots);
     refuseNext = 3;
     for (let i = 0; i < 3; i++) await expect(a.read('index.html')).rejects.toMatchObject(unavailable);
@@ -158,15 +185,26 @@ describe('FTP connections per hosting server', () => {
 });
 
 describe('a refused connection is never a missing file', () => {
-  it('stat, read_file, delete and the site guide say "try again"; a file that is really missing is still not found', async () => {
+  it('stat, read_file, the site guide and the markers say "try again"; a file that is really missing is still not found', async () => {
     const core = newCore();
     const fs = site();
-    for (const go of [() => fs.stat('index.html'), () => core.readFile('s', fs, 'index.html'), () => core.readFile('s', fs, 'assets/a.css'), () => readSiteGuide(fs)]) {
+    for (const go of [() => fs.stat('index.html'), () => core.readFile('s', fs, 'index.html'), () => core.readFile('s', fs, 'assets/a.css'), () => readSiteGuide(fs), () => readDeployMarker(fs), () => readContactForm(fs)]) {
       refuseNext = 1;
       await expect(go()).rejects.toMatchObject(unavailable);
     }
     await expect(core.readFile('s', fs, 'no.html')).rejects.toMatchObject({ code: 'not_found' });
     await expect(core.readFile('s', fs, 'no/such/folder.html')).rejects.toMatchObject({ code: 'not_found' });
+    await fs.close();
+  });
+
+  it('a refused data connection is a connection failure too, not "no guide" or an internal error', async () => {
+    writeFileSync(join(root, SITE_GUIDE), 'Always formal.');
+    const fs = site();
+    noData = true;
+    await expect(readSiteGuide(fs)).rejects.toMatchObject(unavailable);
+    await expect(fs.read('index.html')).rejects.toMatchObject(unavailable);
+    noData = false;
+    expect((await readSiteGuide(fs))?.text).toBe('Always formal.');
     await fs.close();
   });
 
@@ -228,6 +266,75 @@ describe('publish and undo when the server refuses mid-way', () => {
     expect(live('index.html')).toBe('v1');
     expect(live('old.html')).toBe('old');
     expect(await core.listReleases('s')).toEqual([]);
+    await fs.close();
+  });
+
+  /** A draft that changes index.html and deletes old.html, previewed and ready. */
+  const ready = async (core: DeployCore, fs: FtpSiteFs) => {
+    const d = await core.startDraft('s', fs, 'test');
+    await core.writeFiles(d.id, 's', fs, [{ path: 'index.html', content: Buffer.from('v2') }, { path: 'new.html', content: Buffer.from('new') }]);
+    await core.deleteFiles(d.id, 's', fs, ['old.html']);
+    await core.preview(d.id, 's', fs);
+    return d;
+  };
+  const temps = () => readdirSync(root).filter((f) => f.startsWith('.crs-tmp-'));
+
+  it.each([['rename', /^RNTO/i], ['deletion', /^DELE/i]])('the answer to a %s is lost: the server did it, and the rollback still puts the file back', async (_name, command) => {
+    const core = newCore();
+    const fs = site();
+    const d = await ready(core, fs);
+    let sent = false;
+    cut = (cmd) => ((sent ||= command.test(cmd)), false);
+    lose = () => {
+      if (!sent) return false;
+      lose = cut = null;
+      return true;
+    };
+    await expect(core.publish(d.id, 's', fs, 'test')).rejects.toMatchObject({ code: 'publish_failed', paths: [], message: expect.stringContaining('rolled back') });
+    expect(sent).toBe(true);
+    expect([live('index.html'), live('old.html'), live('new.html')]).toEqual(['v1', 'old', null]);
+    expect(await core.listReleases('s')).toEqual([]);
+    await fs.close();
+    expect(temps()).toEqual([]);
+  });
+
+  it('a server that keeps refusing: the previous versions are kept as a release, and reverting it brings them back', async () => {
+    const core = newCore();
+    const fs = site();
+    const d = await ready(core, fs);
+    let renames = 0;
+    cut = (cmd) => {
+      if (/^RNTO/i.test(cmd)) renames++;
+      if (renames < 2) return false; // index.html is in place, new.html is not
+      cut = null;
+      refuseNext = 1000;
+      return true;
+    };
+    const err = await core.publish(d.id, 's', fs, 'test').catch((e: DeployError) => e);
+    expect(err).toMatchObject({ code: 'publish_failed', message: expect.stringContaining('release #1') });
+    expect((err as DeployError).paths).toContain('index.html');
+    expect(live('index.html')).toBe('v2');
+    await fs.close();
+    refuseNext = 0;
+    const undo = site();
+    await core.revert('s', undo, 1, 'test');
+    await undo.close();
+    expect([live('index.html'), live('old.html'), live('new.html')]).toEqual(['v1', 'old', null]);
+  });
+
+  it('a rollback leaves alone a file the client changed meanwhile', async () => {
+    const core = newCore();
+    const fs = site();
+    const d = await ready(core, fs);
+    cut = (cmd) => {
+      if (!/^DELE/i.test(cmd)) return false;
+      cut = null;
+      writeFileSync(join(root, 'index.html'), 'edited by the client just now');
+      return true;
+    };
+    await expect(core.publish(d.id, 's', fs, 'test')).rejects.toMatchObject({ code: 'publish_failed' });
+    expect(live('index.html')).toBe('edited by the client just now');
+    expect(live('old.html')).toBe('old');
     await fs.close();
   });
 

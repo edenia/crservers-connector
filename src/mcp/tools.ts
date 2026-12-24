@@ -189,7 +189,7 @@ const ERROR_TEXT: Record<string, string> = {
   publish_failed: 'La publicación falló. / Publish failed.',
   limit: 'Límite alcanzado. / Limit reached.',
   invalid: 'Solicitud no válida. / Invalid request.',
-  unavailable: 'No se pudo conectar con el servidor del sitio; esto no dice nada sobre si el archivo existe. Intente de nuevo en un minuto. / Could not connect to the site\'s server; this says nothing about whether the file exists. Try again in a minute.',
+  unavailable: 'No se pudo conectar con el servidor del sitio; esto no dice nada sobre si el archivo existe. Intente de nuevo en un minuto; si continúa, contacte a soporte. / Could not connect to the site\'s server; this says nothing about whether the file exists. Try again in a minute; if it continues, contact support.',
   other_site: 'Estos archivos están en carpetas de otro sitio de este hosting (un subdominio); quítelos del borrador o use ese sitio. / These files are in folders that belong to another site in this hosting account (a subdomain); remove them from the draft or use that site.',
 };
 
@@ -237,7 +237,6 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
     } catch (e) {
       const ref = (trace.ref = newRef());
       const failRef = (message: string, data?: Record<string, unknown>) => fail(`${message} (ref: ${ref})`, data);
-      if (isUnavailable(e)) console.error(`site server unreachable ref=${ref}`, ((e as Error).cause as Error | undefined)?.message);
       if (e instanceof DeployError) return failRef(`${ERROR_TEXT[e.code] ?? e.code} ${e.message}`, e.paths.length ? { paths: e.paths } : {});
       if (e instanceof LayoutUnavailable) return failRef(LAYOUT_UNAVAILABLE);
       if (e instanceof PathError) return failRef(`${e.message}: ${e.path}.${pathHelp(e.path)}`);
@@ -425,11 +424,12 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
     (a) =>
       run({ site: a.site }, async ({ site, clientId }, fs) => {
         const f = await fs();
-        const d = await deps.core.startDraft(site.id, f, a.note);
-        await deps.audit.add(site.id, clientId, 'start_changeset', { changeset_id: d.id });
+        // Read before the draft exists: if the server can't be reached, no unused draft is left behind.
         const marker = await readDeployMarker(f);
         const form = await readContactForm(f);
         const guide = await readSiteGuide(f);
+        const d = await deps.core.startDraft(site.id, f, a.note);
+        await deps.audit.add(site.id, clientId, 'start_changeset', { changeset_id: d.id });
         return ok(`Borrador creado para ${site.domain}. / Draft started for ${site.domain}.${marker ? `\n\n${deployNote(marker)}` : ''}\n\n${siteGuideNote(guide)}`, {
           changeset_id: d.id,
           site: site.domain,
@@ -658,7 +658,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
         const f = await fs();
         const rel = await deps.core.publish(a.changeset_id, site.id, f, clientId, undefined, fresh.protectedDirs);
         await deps.audit.add(site.id, clientId, 'publish', { release: rel.number, files: rel.files.map((x) => x.path) });
-        const marker = await readDeployMarker(f);
+        const marker = await readDeployMarker(f).catch(() => null); // already published: never report that as failed
         return ok(`Publicado como versión #${rel.number}. Para deshacer: "revierta la versión #${rel.number}". / Published as release #${rel.number}.${marker ? `\n\n${deployNote(marker)}` : ''}`, {
           release: rel.number,
           live_url: `https://${site.domain}/`,
@@ -792,6 +792,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
               total += content.length;
               writes.push({ path: to, content, result });
             } catch (e) {
+              if (isUnavailable(e)) throw e; // nothing is copied yet, and the other copies need the same server
               result.error = e instanceof PathError ? `${e.message}.${pathHelp(e.path)}` : e instanceof TooLarge ? TOO_LARGE_TEXT : (e as Error).message;
             }
           }

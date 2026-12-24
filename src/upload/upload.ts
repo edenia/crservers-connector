@@ -3,6 +3,7 @@ import express, { type Request, type Response } from 'express';
 import type { Pool } from 'pg';
 import { hashToken } from '../crypto.js';
 import { BY_UPLOAD_LINK, type DeployCore } from '../deploy/core.js';
+import { UNAVAILABLE_TEXT, unavailable } from '../deploy/ftplimit.js';
 import { IMPORTABLE_EXT, ImportError, assertMediaMatches } from '../deploy/fetchurl.js';
 import { MB, PathError, extOf, maxFileBytes, normalizeSiteDir, normalizeSitePath } from '../deploy/paths.js';
 import type { SiteFs } from '../deploy/sitefs.js';
@@ -210,6 +211,7 @@ export class UploadService {
       try {
         if (unique) path = await freePath(path, (p) => this.taken(t.draftId, fs, p));
         const [res] = await this.d.core.writeFiles(t.draftId, t.siteId, fs, [{ path, content: data }], BY_UPLOAD_LINK);
+        if (res?.error === UNAVAILABLE_TEXT) throw unavailable();
         if (!res?.ok) throw new UploadError(400, res?.error ?? 'Could not add the file');
         saved = true;
         await this.d.pool.query(
@@ -328,6 +330,7 @@ export class UploadService {
         if ((e as { type?: string }).type === 'entity.too.large') return void res.status(413).json({ ok: false, error: 'File too large' });
         const code = (e as { code?: string }).code;
         if (code === 'not_found' || code === 'expired') return void res.status(404).json({ ok: false, error: 'The draft is gone; start a new one' });
+        if (code === 'unavailable') return void res.status(503).set('retry-after', '60').json({ ok: false, error: (e as Error).message });
         if (code === 'limit') return void res.status(413).json({ ok: false, error: (e as Error).message });
         throw e;
       }

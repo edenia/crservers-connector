@@ -24,7 +24,8 @@ export interface FtpSiteConfig {
 
 const abs = (path: string) => `/${path}`;
 
-/** Server answers that are about the connection, not the file: too busy, no data connection, transfer cut. */
+/** Server answers that are about the connection, not the file: too busy, no data connection, transfer cut.
+ * Anything that isn't a server answer (socket, TLS, timeout, no data port) is about the connection too. */
 const CONNECTION_CODES = [421, 425, 426];
 
 export class FtpSiteFs implements SiteFs {
@@ -55,8 +56,7 @@ export class FtpSiteFs implements SiteFs {
         try {
           return await fn(c);
         } catch (e) {
-          // The connection broke during the operation: that says nothing about the file.
-          if (!isUnavailable(e) && (c.closed || (e instanceof FTPError && CONNECTION_CODES.includes(e.code)))) throw unavailable(e);
+          if (!(e instanceof FTPError) || c.closed || CONNECTION_CODES.includes(e.code)) throw this.lost(e);
           throw e;
         }
       })
@@ -68,16 +68,26 @@ export class FtpSiteFs implements SiteFs {
     return next;
   }
 
+  /** The connection failed, which says nothing about the site's files. Logged here once, whoever handles it. */
+  private lost(e: unknown): Error {
+    const code = e instanceof FTPError ? e.code : undefined;
+    console.error(JSON.stringify({ t: new Date().toISOString(), event: 'ftp_unavailable', host: this.cfg.host, ...(code ? { code } : {}), error: String((e as Error)?.message ?? e).slice(0, 160) }));
+    return unavailable(e);
+  }
+
   private get hostKey(): string {
     return `${this.cfg.host}:${this.cfg.port ?? 21}`;
   }
 
   private async takeSlot(): Promise<void> {
     const slot: SlotHolder = {
+      site: this.cfg.user,
       idleMs: () => (this.active || this.slot !== slot ? 0 : Date.now() - this.idleSince),
       yieldSlot: () => this.disconnect(),
     };
-    await this.slots.acquire(this.hostKey, slot);
+    await this.slots.acquire(this.hostKey, slot).catch((e: Error) => {
+      throw this.lost(e.cause ?? e);
+    });
     this.slot = slot;
   }
 
@@ -109,7 +119,7 @@ export class FtpSiteFs implements SiteFs {
       // A refused login (stale password, TLS failure) leaves the socket open on the server until its own timeout;
       // on a shared hosting server those idle sessions count against the limit for every site (incident 2026-12-23).
       this.disconnect(c);
-      throw unavailable(e);
+      throw this.lost(e);
     }
     this.client = c;
     return c;
@@ -228,12 +238,16 @@ export class FtpSiteFs implements SiteFs {
    */
   removeEmptyDir(path: string): Promise<void> {
     if (!path) return Promise.reject(new Error('refusing to remove the web root'));
-    return this.run(async (c) => {
+    const removed = this.run(async (c) => {
       const parent = dirOf(path);
       const me = (await c.list(parent ? abs(parent) : '/')).find((f) => f.name === baseOf(path));
       const p = me?.permissions;
-      if (p && ((p.group & 2) !== 0 || (p.world & 2) !== 0)) throw new Error('kept: writable by group or everyone');
+      if (p && ((p.group & 2) !== 0 || (p.world & 2) !== 0)) return false;
       await c.send(`RMD ${abs(path)}`);
+      return true;
+    });
+    return removed.then((ok) => {
+      if (!ok) throw new Error('kept: writable by group or everyone');
     });
   }
 

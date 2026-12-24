@@ -1,3 +1,4 @@
+import { isUnavailable } from './ftplimit.js';
 import { baseOf, type SiteFs } from './sitefs.js';
 
 /**
@@ -33,7 +34,8 @@ export async function readDeployMarker(fs: SiteFs): Promise<DeployMarker | null>
     const deployedAt = typeof j.deployed_at === 'string' && !Number.isNaN(Date.parse(j.deployed_at)) ? new Date(j.deployed_at).toISOString() : undefined;
     const build = await detectBuild(fs);
     return { repository, commit: commit.slice(0, 12), ...(ref ? { ref } : {}), ...(deployedAt ? { deployedAt } : {}), ...(build ? { build } : {}) };
-  } catch {
+  } catch (e) {
+    if (isUnavailable(e)) throw e; // "none" must be true, not a failed connection
     return null;
   }
 }

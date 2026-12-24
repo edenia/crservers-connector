@@ -59,7 +59,17 @@ describe('lifecycle events and the starter draft', () => {
     await inFlight;
     now = 59_999;
     expect(() => logins.check(id)).toThrow(/contact support/);
+    // The second refusal is short too, the third counts for the full hour: they must not add up on the server.
+    const refused = () => logins.login(id, () => Promise.reject(new FTPError({ code: 530, message: '530 Login incorrect.' }))).catch(() => undefined);
     now = 60_000;
+    expect(() => logins.check(id)).not.toThrow();
+    await refused();
+    now = 120_000;
+    expect(() => logins.check(id)).not.toThrow();
+    await refused();
+    now = 180_000;
+    expect(() => logins.check(id)).toThrow(/contact support/);
+    now = 120_000 + 3_600_000;
     expect(() => logins.check(id)).not.toThrow();
   });
 

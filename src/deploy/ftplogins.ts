@@ -16,9 +16,11 @@ export const LOGIN_RETRY_MS = 3_600_000;
 /** How long a login that worked is trusted: after that, parallel calls share one attempt again. */
 export const LOGIN_TRUST_MS = 60_000;
 
-/** An account that just came back may still refuse logins for a moment, so for BACK_MS a refusal counts for only BACK_RETRY_MS. */
+/** An account that just came back may still refuse logins for a moment, so for BACK_MS its first BACK_SHORT
+ * refusals count for only BACK_RETRY_MS each. */
 const BACK_MS = 300_000;
 const BACK_RETRY_MS = 60_000;
+const BACK_SHORT = 2;
 
 export const LOGIN_REFUSED_TEXT = 'The site\'s server refused the connector\'s login. Trying again does not help: contact support to renew this site\'s access';
 
@@ -37,8 +39,8 @@ type State = { is: 'works'; at: number } | { is: 'refused'; until: number } | { 
 
 export class FtpLogins {
   private readonly logins = new Map<string, State>();
-  /** Accounts (server and user) that came back, and when. */
-  private readonly back = new Map<string, number>();
+  /** Accounts (server and user) that came back: when, and how many refusals may still count for the short time. */
+  private readonly back = new Map<string, { at: number; short: number }>();
 
   constructor(
     private readonly retryMs = LOGIN_RETRY_MS,
@@ -52,8 +54,8 @@ export class FtpLogins {
 
   /** The account is back (unsuspended): its refused logins may be tried again. */
   forget(host: string, user: string): void {
-    for (const [k, at] of this.back) if (this.now() - at >= BACK_MS) this.back.delete(k);
-    this.back.set(`${host} ${user}`, this.now());
+    for (const [k, b] of this.back) if (this.now() - b.at >= BACK_MS) this.back.delete(k);
+    this.back.set(`${host} ${user}`, { at: this.now(), short: BACK_SHORT });
     for (const [id, s] of this.logins) if (s.is === 'refused' && id.startsWith(`${host} ${user} `)) this.logins.delete(id);
   }
 
@@ -85,7 +87,8 @@ export class FtpLogins {
     } catch (e) {
       if (isRefusal(e)) {
         const back = this.back.get(id.slice(0, id.lastIndexOf(' ')));
-        const justBack = back !== undefined && this.now() - back < BACK_MS;
+        const justBack = back !== undefined && back.short > 0 && this.now() - back.at < BACK_MS;
+        if (justBack) back.short--;
         this.logins.set(id, { is: 'refused', until: this.now() + (justBack ? Math.min(BACK_RETRY_MS, this.retryMs) : this.retryMs) });
         throw loginRefused(e);
       }

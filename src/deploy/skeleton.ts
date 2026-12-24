@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 /**
  * Placeholder pages, by sha256 after the domain in them is replaced with "::DOMAIN::" (the skeleton's
  * own placeholder, filled in per account). Any of these may sit under any of PAGE_NAMES.
+ * The client-area plugin keeps a copy (CrsWelcomePage::HASHES): when the welcome page changes, add the new hash to both.
  */
 const PAGE_HASHES = new Set([
   '9b37821aa704064c051724955e1d10a18a9a763b4e958a33e31b2dc310272cd2', // "Test Page for …", 50 KB

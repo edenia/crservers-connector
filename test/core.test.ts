@@ -209,6 +209,148 @@ describe('publish', () => {
     expect(noTemps()).toEqual([]);
   });
 
+  describe('a file the client saves while the publish uploads', () => {
+    /** Runs `edit` once, when the first temporary upload arrives: after the publish check, before go-live. */
+    const duringUpload = (edit: () => void) => {
+      let done = false;
+      fs.failOn = (op, p) => {
+        if (!done && op === 'write' && p.includes('.crs-tmp-')) {
+          done = true;
+          edit();
+        }
+        return false;
+      };
+    };
+    const draft = async () => {
+      const d = await core.startDraft(SITE, fs);
+      await core.writeFiles(d.id, SITE, fs, [
+        { path: 'about.html', content: b('about') },
+        { path: 'index.html', content: b('v2') },
+        { path: 'new.html', content: b('new') },
+      ]);
+      await core.deleteFiles(d.id, SITE, fs, ['old.html']);
+      await core.preview(d.id, SITE, fs);
+      return d;
+    };
+
+    it.each([
+      ['an edited page', 'index.html'],
+      ['an edit of the same length', 'index.html', '<h1>v9</h1>'],
+      ['a new page at the same path', 'new.html'],
+      ['a page the draft deletes', 'old.html'],
+    ])('%s is kept, and the rest is rolled back', async (_name, path, text = 'by the client') => {
+      const before = new Map([...fs.files.keys()].map((p) => [p, fs.text(p)]));
+      const d = await draft();
+      duringUpload(() => fs.put(path, text));
+      await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: [path], message: expect.stringContaining('Nothing was published') });
+      fs.failOn = null;
+      before.set(path, text);
+      expect(new Map([...fs.files.keys()].map((p) => [p, fs.text(p)]))).toEqual(before);
+      expect(await core.listReleases(SITE)).toEqual([]);
+      expect(blobs.blobs.size).toBe(0);
+      // The draft still knows it was made from the older file: publishing again is refused too.
+      await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict' });
+      expect(fs.text(path)).toBe(text);
+    });
+
+    it('saved after the first file went live: rolled back, and the file is kept', async () => {
+      const d = await draft();
+      let done = false;
+      fs.failOn = (op, p) => {
+        if (!done && op === 'rename' && p.includes('about.html')) {
+          done = true;
+          fs.put('index.html', 'by the client');
+        }
+        return false;
+      };
+      await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['index.html'], message: expect.stringContaining('rolled back') });
+      expect(done).toBe(true);
+      expect(fs.text('index.html')).toBe('by the client');
+      expect(fs.files.has('about.html')).toBe(false);
+      expect(noTemps()).toEqual([]);
+    });
+
+    it('saved while a rollback uploads the old version: the file is kept', async () => {
+      const d = await draft();
+      let live = false;
+      let done = false;
+      fs.failOn = (op, p) => {
+        if (op === 'remove' && p === 'old.html') return (live = true); // the publish fails after index.html went live
+        if (live && !done && op === 'write' && p.includes('.crs-tmp-')) {
+          done = true;
+          fs.put('index.html', 'by the client');
+        }
+        return false;
+      };
+      await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'publish_failed' });
+      expect(done).toBe(true);
+      expect(fs.text('index.html')).toBe('by the client');
+      expect(fs.files.has('about.html')).toBe(false);
+      expect(noTemps()).toEqual([]);
+    });
+
+    it('a page the draft deletes and the client deletes too is no conflict', async () => {
+      const d = await draft();
+      duringUpload(() => void fs.files.delete('old.html'));
+      await core.publish(d.id, SITE, fs, 't');
+      expect(fs.text('index.html')).toBe('v2');
+      expect(fs.files.has('old.html')).toBe(false);
+    });
+
+    it('a big publish lists the folder a few times, not once per file, and still sees a file saved during the upload', async () => {
+      const paths = Array.from({ length: 200 }, (_, i) => `p${i}.html`);
+      for (const p of paths) fs.put(p, 'old');
+      const make = async (text: string) => {
+        const d = await core.startDraft(SITE, fs);
+        for (let i = 0; i < paths.length; i += 50) await core.writeFiles(d.id, SITE, fs, paths.slice(i, i + 50).map((path) => ({ path, content: b(text) })));
+        await core.preview(d.id, SITE, fs);
+        return d;
+      };
+      const d = await make('new');
+      const list = fs.list.bind(fs);
+      let live = false;
+      let lists = 0;
+      fs.failOn = (op) => {
+        if (op === 'rename') live = true;
+        return false;
+      };
+      fs.list = async (dir) => {
+        if (live) lists++;
+        return list(dir);
+      };
+      await core.publish(d.id, SITE, fs, 't');
+      expect(lists).toBeLessThan(20);
+      const d2 = await make('newer');
+      duringUpload(() => fs.put('p150.html', 'by the client'));
+      await expect(core.publish(d2.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['p150.html'] });
+      expect(fs.text('p150.html')).toBe('by the client');
+      expect(fs.text('p0.html')).toBe('new');
+    });
+
+    it('nothing is downloaded between the first file going live and the last', async () => {
+      const d = await draft();
+      let live = false;
+      let reads = 0;
+      fs.failOn = (op) => {
+        if (op === 'rename') live = true;
+        if (op === 'read' && live) reads++;
+        return false;
+      };
+      await core.publish(d.id, SITE, fs, 't');
+      expect(live).toBe(true);
+      expect(reads).toBe(0);
+    });
+
+    it('during an undo: the undo is refused and the file is kept', async () => {
+      await publishChange((id) => core.writeFiles(id, SITE, fs, [{ path: 'index.html', content: b('v2') }]));
+      duringUpload(() => fs.put('index.html', 'by the client'));
+      await expect(core.revert(SITE, fs, 1, 't')).rejects.toMatchObject({ code: 'drift', paths: ['index.html'] });
+      fs.failOn = null;
+      expect(fs.text('index.html')).toBe('by the client');
+      expect(await core.listReleases(SITE)).toHaveLength(1);
+    });
+  });
+
   it('serializes publishes per site', async () => {
     const d1 = await core.startDraft(SITE, fs);
     const d2 = await core.startDraft(SITE, fs);
@@ -328,12 +470,14 @@ describe('folders emptied by a publish', () => {
     const list = fs.list.bind(fs);
     let calls = 0;
     fs.list = async (d) => {
-      if (++calls === 1) throw new Error('connection lost');
+      // The clean-up's first listing: both files are deleted by then.
+      if (!fs.files.has('b/index.html') && ++calls === 1) throw new Error('connection lost');
       return list(d);
     };
     const before = fs.removedDirs.length;
     const rel = await publishChange((id) => core.deleteFiles(id, SITE, fs, ['a/index.html', 'b/index.html']));
     expect(rel.files).toHaveLength(2);
+    expect(calls).toBe(1);
     expect(fs.removedDirs.length - before).toBe(0);
   });
 

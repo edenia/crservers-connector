@@ -24,7 +24,9 @@ export type DeployErrorCode =
   | 'publish_unrecorded'
   | 'other_site'
   /** The site's server could not be reached (ftplimit.ts): nothing is known about its files. */
-  | 'unavailable';
+  | 'unavailable'
+  /** The server refused the site's login (ftplogins.ts): as unavailable, but trying again doesn't help. */
+  | 'login_refused';
 
 export class DeployError extends Error {
   constructor(
@@ -153,7 +155,7 @@ function fingerprint(e: SiteEntry): string {
 
 /** Whether the site's server can't be reached (as `isUnavailable`, which imports this file). */
 function unreachable(e: unknown): boolean {
-  return e instanceof DeployError && e.code === 'unavailable';
+  return e instanceof DeployError && (e.code === 'unavailable' || e.code === 'login_refused');
 }
 
 function tempName(path: string): string {

@@ -25,8 +25,9 @@ export function unavailable(cause?: unknown): DeployError {
   return e;
 }
 
+/** The site could not be reached, refused logins included. */
 export function isUnavailable(e: unknown): boolean {
-  return e instanceof DeployError && e.code === 'unavailable';
+  return e instanceof DeployError && (e.code === 'unavailable' || e.code === 'login_refused');
 }
 
 /** Something that holds a place: it says how long it has been idle (0 = working) and can be told to give it up. */

@@ -91,6 +91,12 @@ export class SiteRepo {
     return r.rows.map(toSite);
   }
 
+  /** Server (host:port) and user of every site of the service, as src/deploy/ftplogins.ts keys them. No passwords. */
+  async ftpUsers(serviceId: number): Promise<{ host: string; user: string }[]> {
+    const r = await this.pool.query('SELECT ftp_host, ftp_user FROM sites WHERE service_id = $1', [serviceId]);
+    return r.rows.map((row) => ({ host: `${row.ftp_host}:21`, user: row.ftp_user }));
+  }
+
   async ftpConfig(siteId: string): Promise<FtpSiteConfig> {
     const r = await this.pool.query('SELECT ftp_host, ftp_user, ftp_password_enc FROM sites WHERE id = $1', [siteId]);
     const row = r.rows[0];

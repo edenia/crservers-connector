@@ -192,6 +192,7 @@ const ERROR_TEXT: Record<string, string> = {
   limit: 'Límite alcanzado. / Limit reached.',
   invalid: 'Solicitud no válida. / Invalid request.',
   unavailable: 'No se pudo conectar con el servidor del sitio; esto no dice nada sobre si el archivo existe. Intente de nuevo en un minuto; si continúa, contacte a soporte. / Could not connect to the site\'s server; this says nothing about whether the file exists. Try again in a minute; if it continues, contact support.',
+  login_refused: 'El servidor del sitio rechazó el acceso del conector; esto no dice nada sobre si el archivo existe. No lo intente de nuevo: contacte a soporte para renovar el acceso de este sitio. / The site\'s server refused the connector\'s login; this says nothing about whether the file exists. Do not try again: contact support to renew this site\'s access.',
   other_site: 'Estos archivos están en carpetas de otro sitio de este hosting (un subdominio); quítelos del borrador o use ese sitio. / These files are in folders that belong to another site in this hosting account (a subdomain); remove them from the draft or use that site.',
 };
 

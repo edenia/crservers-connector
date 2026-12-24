@@ -2,12 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error ftp-srv ships no types we rely on
 import { FtpSrv } from 'ftp-srv';
 import { DeployCore, DeployError } from '../src/deploy/core.js';
 import { FtpSiteFs } from '../src/deploy/ftpfs.js';
-import { FtpSlots, MAX_FTP_PER_HOST } from '../src/deploy/ftplimit.js';
+import { FtpSlots, MAX_FTP_PER_HOST, MAX_FTP_PER_SITE, type SlotHolder } from '../src/deploy/ftplimit.js';
 import { readContactForm } from '../src/deploy/components.js';
 import { readDeployMarker } from '../src/deploy/deploymarker.js';
 import { readSiteGuide } from '../src/deploy/siteguide.js';
@@ -114,6 +114,38 @@ describe('FTP connections per hosting server', () => {
     expect(got).toEqual(Array(60).fill('v1'));
     expect(refused).toBe(0);
     expect(peak).toBeGreaterThan(1);
+  });
+
+  it('uses at most 8 places on a server and 4 for one site', async () => {
+    expect([MAX_FTP_PER_HOST, MAX_FTP_PER_SITE]).toEqual([8, 4]);
+    const held = new Map<object, string>();
+    let most = 0;
+    let mostOfOne = 0;
+    class Counted extends FtpSlots {
+      override async acquire(host: string, x: SlotHolder) {
+        await super.acquire(host, x);
+        held.set(x, x.site);
+        most = Math.max(most, held.size);
+        mostOfOne = Math.max(mostOfOne, [...held.values()].filter((s) => s === x.site).length);
+      }
+      override release(host: string, x: SlotHolder) {
+        held.delete(x);
+        super.release(host, x);
+      }
+    }
+    const slots = new Counted();
+    const readAll = (n: number, sites: number) =>
+      Promise.all(
+        Array.from({ length: n }, async (_, i) => {
+          const fs = new FtpSiteFs({ host: '127.0.0.1', port, user: `u${i % sites}`, password: 'p', secure: false }, slots);
+          await fs.read('index.html');
+          await fs.close();
+        }),
+      );
+    await readAll(15, 1);
+    expect([most, mostOfOne]).toEqual([4, 4]);
+    await readAll(45, 3);
+    expect([most, mostOfOne, held.size]).toEqual([8, 4, 0]);
   });
 
   it('never gives out more places than the limit, in order, and counts each server apart', async () => {
@@ -320,6 +352,53 @@ describe('publish and undo when the server refuses mid-way', () => {
     await core.revert('s', undo, 1, 'test');
     await undo.close();
     expect([live('index.html'), live('old.html'), live('new.html')]).toEqual(['v1', 'old', null]);
+  });
+
+  it('the database fails after the files are live: rolled back from memory, and the draft can be published again', async () => {
+    const releases = new MemoryReleaseStore();
+    const blobs = new MemoryBlobStore();
+    const core = new DeployCore({ drafts: new MemoryDraftStore(), releases, blobs, restoreDelaysMs: [20] });
+    const fs = site();
+    const d = await ready(core, fs);
+    const down = () => Promise.reject(new Error('database down'));
+    const spies = [vi.spyOn(releases, 'add').mockImplementation(down), vi.spyOn(blobs, 'get').mockImplementation(down)];
+    await expect(core.publish(d.id, 's', fs, 'test')).rejects.toMatchObject({ code: 'publish_failed', paths: [], message: expect.stringContaining('rolled back') });
+    expect([live('index.html'), live('old.html'), live('new.html')]).toEqual(['v1', 'old', null]);
+    for (const s of spies) s.mockRestore();
+    // Only the clean-up of old releases fails: the publish is done and says so.
+    vi.spyOn(releases, 'prune').mockImplementation(down);
+    expect((await core.publish(d.id, 's', fs, 'test')).number).toBe(1);
+    expect(live('index.html')).toBe('v2');
+    await fs.close();
+  });
+
+  it('an undo that lost its connection can simply be repeated, whether or not the server had applied it', async () => {
+    for (const applied of [true, false]) {
+      writeFileSync(join(root, 'index.html'), 'v1');
+      writeFileSync(join(root, 'old.html'), 'old');
+      rmSync(join(root, 'new.html'), { force: true });
+      const core = newCore();
+      const first = site();
+      const d = await ready(core, first);
+      await core.publish(d.id, 's', first, 'test');
+      let sent = false;
+      cut = (cmd) => {
+        if (!/^RNTO/i.test(cmd)) return false;
+        cut = null;
+        sent = true;
+        refuseNext = applied ? 0 : 1000;
+        return !applied;
+      };
+      if (applied) lose = () => (sent ? ((lose = null), (refuseNext = 1000), true) : false);
+      await expect(core.revert('s', first, 1, 'test')).rejects.toMatchObject({ code: 'publish_failed', message: expect.stringContaining('repeat the same revert') });
+      await first.close();
+      refuseNext = 0;
+      expect((await core.listReleases('s'))[0]!.files.every((f) => f.unconfirmed)).toBe(true);
+      const again = site();
+      await core.revert('s', again, 1, 'test');
+      await again.close();
+      expect([live('index.html'), live('old.html'), live('new.html')]).toEqual(['v1', 'old', null]);
+    }
   });
 
   it('a rollback leaves alone a file the client changed meanwhile', async () => {

@@ -179,7 +179,7 @@ When it's on, `publish` doesn't go live. It returns an approval link for the AI 
 
 **Two-phase publish:**
 1. New content is uploaded under temporary names. If that fails, nothing on the live site changed.
-2. Files are renamed into place, then deletions happen last. If this fails, whatever was already applied is restored from the undo record.
+2. Files are renamed into place, then deletions happen last. If this fails, whatever was already applied is restored from the undo record. That includes a file whose command was sent but never answered, and a file someone else changed meanwhile is left alone. When the server can't be reached, restoring is tried again for a short while. What still can't be put back is recorded as a release holding only those files, so their previous versions are kept and reverting that release brings them back.
 
 **Placeholder files.** Every new hosting account starts with a placeholder page ("Test Page for <domain>" or "Sitio en preparación"), copies of it (`index.html.orig`, `index.html.bak-…`), logos, a default `robots.txt` and the page's fonts and images (`src/deploy/skeleton.ts` lists them). When a draft brings a home page (`index.html` or `index.htm`) to a site that still holds only these files, `preview_changeset` adds their deletion to the draft, says so in its output (`placeholder_files_removed`), and the release's undo record keeps them, so `revert_release` brings them back. The rules:
 - A file counts only when both its path and its exact content match a known placeholder. The page is compared after the domain in its title is put back to the placeholder's own marker, so one fingerprint covers every domain.
@@ -215,7 +215,7 @@ Either way the server applies the rules of `import_from_url`: media only, first 
 
 **Transport.** FTPS with certificate verification, using a deploy user whose home is the site's web root. The jail is enforced by the server, and paths are normalized again by the connector: no `..`, no symlinks.
 
-**Connection limit.** A shared hosting server accepts a fixed number of FTP sessions for all its clients together, so the connector holds at most 8 per hosting server, for everything it does (`src/deploy/ftplimit.ts`). Further calls wait their turn for up to 30 seconds, and while others wait, a connection that has been idle for a second gives up its place. The limit is per process; the service runs as one.
+**Connection limit.** A shared hosting server accepts a fixed number of FTP sessions for all its clients together, so the connector holds at most 8 per hosting server, for everything it does (`src/deploy/ftplimit.ts`). One site can use at most 4 of them. Further calls wait their turn for up to 30 seconds, and while others wait, a connection that has been idle for a second gives up its place. The limit is per process; the service runs as one.
 
 **A refused connection is not a missing file.** When the server can't be reached, or the connection breaks, every read, check, publish and undo fails with `unavailable` ("try again in a minute"). "Not found" is only said when the server listed the folder without the file, or said the folder doesn't exist. A publish or undo that can't check the live site stops before changing it.
 

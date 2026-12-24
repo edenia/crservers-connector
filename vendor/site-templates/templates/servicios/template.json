@@ -3,7 +3,7 @@
   "label_es": "Servicios profesionales",
   "label_en": "Professional services",
   "version": "0.1.0",
-  "schema_type": "ProfessionalService",
+  "schema_type": "LocalBusiness",
   "photos": [
     "meeting-city",
     "meeting-glass",

@@ -21,7 +21,7 @@ Si es una de las primeras conversaciones con el dueño:
 1. Pídale al dueño los datos reales para esa sección.
 2. Reemplace todo el texto marcado con `data-crs-sample` y quite ese atributo.
 3. Quite `hidden` de la sección.
-4. Si es un dato del negocio (horario, dirección, teléfono, redes), actualícelo también en el bloque `ld+json` y en `/llms.txt`.
+4. Si es un dato del negocio (horario, dirección, teléfono, redes), actualícelo también en el bloque `ld+json` y en `/llms.txt`. Los productos o servicios van solo en `/llms.txt`.
 5. Agregue el enlace en el menú del encabezado si la sección no está ahí.
 Nunca publique texto de muestra.
 
@@ -36,7 +36,8 @@ El dueño puede cambiar el diseño. Empiece por lo más simple:
 ## Fotos
 - Súbalas a `/images/` en `.jpg` o `.webp`, nombre en minúsculas con guiones, unos 1600 píxeles de ancho como máximo y menos de 500 KB.
 - Cada foto lleva `alt` con lo que muestra.
-- **Foto de portada:** reemplace `hero.jpg`, `hero.webp`, `hero-800.jpg` y `hero-800.webp` (o cambie las rutas en el `<picture>` de la portada y en el `<link rel="preload">` del `<head>`). Si la nueva foto no es de costaricaphotos.com, borre el crédito del pie de página.
+- **Foto de portada:** reemplace `hero.jpg`, `hero.webp`, `hero-800.jpg` y `hero-800.webp` (o cambie las rutas en el `<picture>` de la portada y en el `<link rel="preload">` del `<head>`). Si la nueva foto no es de costaricaphotos.com, borre el crédito del pie de página. Si es una foto propia del negocio, reemplace también `og.jpg` (1200 × 630, la que se ve al compartir el enlace), actualice `og:image:alt` y agregue `"image"` con su dirección completa en el bloque `ld+json`; con una foto de muestra, no.
+- **Ícono de la pestaña:** `/favicon.svg`, la inicial del negocio sobre el color del sitio. Si cambia `--brand`, cambie también ese color.
 - **Galería:** agregue `<img>` dentro de `<div class="gallery">` y quite `hidden` de la sección.
 
 ## Reglas
@@ -49,6 +50,6 @@ El dueño puede cambiar el diseño. Empiece por lo más simple:
 
 ## Agregar el segundo idioma
 1. Copie `index.html` a `en/index.html` (o `es/index.html` si el sitio está en inglés) y traduzca todos los textos, incluido el `<head>`.
-2. En la copia: `<html lang="en">` (o `es`), `og:locale`, `inLanguage` en el bloque `ld+json`, y la dirección canónica con la carpeta.
+2. En la copia: `<html lang="en">` (o `es`), `og:locale`, la descripción en el bloque `ld+json` (el `@id` y la `url` quedan iguales: es el mismo negocio), y la dirección canónica con la carpeta.
 3. En las dos páginas: tres enlaces `hreflang` en el `<head>` (es-CR, en, x-default) y un enlace para cambiar de idioma en el menú (`class="lang-switch"`).
 4. Agregue la nueva dirección a `/sitemap.xml` y a `/llms.txt`.

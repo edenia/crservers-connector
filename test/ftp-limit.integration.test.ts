@@ -403,6 +403,62 @@ describe('publish and undo when the server refuses mid-way', () => {
     }
   });
 
+  it('only the answer of the database is lost: the publish is done, in the history and can be undone', async () => {
+    const releases = new MemoryReleaseStore();
+    const core = new DeployCore({ drafts: new MemoryDraftStore(), releases, blobs: new MemoryBlobStore(), restoreDelaysMs: [20] });
+    const fs = site();
+    const d = await ready(core, fs);
+    const add = releases.add.bind(releases);
+    vi.spyOn(releases, 'add').mockImplementationOnce(async (r) => {
+      await add(r);
+      throw new Error('connection terminated');
+    });
+    expect((await core.publish(d.id, 's', fs, 'test')).number).toBe(1);
+    expect(live('index.html')).toBe('v2');
+    await core.revert('s', fs, 1, 'test');
+    expect([live('index.html'), live('old.html'), live('new.html')]).toEqual(['v1', 'old', null]);
+    await fs.close();
+  });
+
+  it('a failed undo of the oldest release in a full history does not push it out: it can be repeated', async () => {
+    const core = newCore();
+    const fs = site();
+    for (let i = 2; i <= 6; i++) {
+      const d = await core.startDraft('s', fs, 'test');
+      await core.writeFiles(d.id, 's', fs, [{ path: 'index.html', content: Buffer.from(`v${i}`) }]);
+      await core.preview(d.id, 's', fs);
+      await core.publish(d.id, 's', fs, 'test');
+    }
+    cut = (cmd) => {
+      if (!/^RNTO/i.test(cmd)) return false;
+      cut = null;
+      refuseNext = 1000;
+      return true;
+    };
+    await expect(core.revert('s', fs, 1, 'test')).rejects.toMatchObject({ code: 'publish_failed', message: expect.stringContaining('repeat the same revert') });
+    refuseNext = 0;
+    await core.revert('s', fs, 1, 'test');
+    expect(live('index.html')).toBe('v1');
+    expect(await core.listReleases('s')).toHaveLength(5);
+    await fs.close();
+  });
+
+  it('files not put back and no history either: the error says to contact support', async () => {
+    const releases = new MemoryReleaseStore();
+    const core = new DeployCore({ drafts: new MemoryDraftStore(), releases, blobs: new MemoryBlobStore(), restoreDelaysMs: [20] });
+    const fs = site();
+    const d = await ready(core, fs);
+    vi.spyOn(releases, 'add').mockImplementation(async () => {
+      refuseNext = 1000;
+      cut = () => true;
+      throw new Error('database down');
+    });
+    await expect(core.publish(d.id, 's', fs, 'test')).rejects.toMatchObject({ code: 'publish_unrecorded', message: expect.stringContaining('contact support') });
+    cut = null;
+    refuseNext = 0;
+    await fs.close();
+  });
+
   it('a rollback leaves alone a file the client changed meanwhile', async () => {
     const core = newCore();
     const fs = site();

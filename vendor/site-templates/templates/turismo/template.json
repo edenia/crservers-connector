@@ -3,7 +3,7 @@
   "label_es": "Turismo y hospedaje",
   "label_en": "Tourism and lodging",
   "version": "0.1.0",
-  "schema_type": "LodgingBusiness",
+  "schema_type": "LocalBusiness",
   "photos": [
     "beach-tropical",
     "cabin-trees",

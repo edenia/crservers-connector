@@ -37,7 +37,7 @@ The AI draft is asked only for slots of shown sections, as JSON `{ "<slot id>": 
 
 - A section without its facts is published with `hidden`; its empty slots hold sample text marked `data-crs-sample` for the assistant to replace. Sample text never appears in a shown section.
 - Links (WhatsApp, call, Waze, Google Maps, email, social) and the `ld+json` block are built from facts, never from slot text.
-- The output always includes `index.html` (and `<lang>/index.html`), `404.html`, `robots.txt`, `sitemap.xml` (when the domain is known), `llms.txt`, `.htcrservers-guide.md`, `assets/` and `images/`.
+- The output always includes `index.html` (and `<lang>/index.html`), `404.html`, `robots.txt`, `sitemap.xml` (when the domain is known), `llms.txt`, `favicon.svg`, `.htcrservers-guide.md`, `assets/` and `images/`.
 
 ### Connector endpoint (built in edenia/crservers-connector#84)
 

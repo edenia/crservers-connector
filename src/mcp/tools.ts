@@ -188,6 +188,7 @@ const ERROR_TEXT: Record<string, string> = {
   drift: 'Estos archivos se cambiaron fuera del conector; no se puede revertir automáticamente. / Files changed outside the connector; revert refused.',
   not_revertible: 'Esa versión ya no está en el historial de deshacer (se guardan las últimas 5). / That release is no longer in the undo history (last 5 kept).',
   publish_failed: 'La publicación falló. / Publish failed.',
+  publish_unrecorded: 'La publicación falló. / Publish failed.',
   limit: 'Límite alcanzado. / Limit reached.',
   invalid: 'Solicitud no válida. / Invalid request.',
   unavailable: 'No se pudo conectar con el servidor del sitio; esto no dice nada sobre si el archivo existe. Intente de nuevo en un minuto; si continúa, contacte a soporte. / Could not connect to the site\'s server; this says nothing about whether the file exists. Try again in a minute; if it continues, contact support.',

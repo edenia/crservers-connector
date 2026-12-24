@@ -20,6 +20,8 @@ export type DeployErrorCode =
   | 'drift'
   | 'not_revertible'
   | 'publish_failed'
+  /** As publish_failed, with files that could not be put back and no release to undo it with: support must help. */
+  | 'publish_unrecorded'
   | 'other_site'
   /** The site's server could not be reached (ftplimit.ts): nothing is known about its files. */
   | 'unavailable';
@@ -676,7 +678,7 @@ export class DeployCore {
         console.error(JSON.stringify({ t: this.now().toISOString(), event: 'release_not_recorded', siteId, releaseId, error: err.message.slice(0, 160) }));
         return null;
       });
-      if (!kept) throw new DeployError('publish_failed', `${why} ${state} The history could not be saved either: tell the user to contact support`, paths);
+      if (!kept) throw new DeployError('publish_unrecorded', `${why} ${state} The history could not be saved either: tell the user to contact support`, paths);
       const next = cause === 'revert' ? 'repeat the same revert' : `revert release #${kept.number}`;
       throw new DeployError(
         'publish_failed',
@@ -688,10 +690,28 @@ export class DeployCore {
     return release;
   }
 
+  private async isRecorded(siteId: string, id: string): Promise<boolean> {
+    for (let i = 0; ; i++) {
+      try {
+        return (await this.releases.list(siteId)).some((r) => r.id === id);
+      } catch {
+        if (i >= this.restoreDelaysMs.length) return false;
+        await new Promise((ok) => setTimeout(ok, this.restoreDelaysMs[i]));
+      }
+    }
+  }
+
   private async record(siteId: string, id: string, cause: Release['cause'], byApp: string, files: ReleaseFile[]): Promise<Release> {
     const latest = (await this.releases.list(siteId))[0];
     const release: Release = { id, siteId, number: (latest?.number ?? 0) + 1, createdAt: this.now(), cause, byApp, files };
-    await this.releases.add(release);
+    try {
+      await this.releases.add(release);
+    } catch (e) {
+      // Only the answer may be lost: a release that is in the history counts as saved.
+      if (!(await this.isRecorded(siteId, id))) throw e;
+    }
+    // A release for files that could not be put back removes no older one: the undo to repeat may need it.
+    if (files.some((f) => f.unconfirmed)) return release;
     try {
       for (const old of await this.releases.prune(siteId, this.keepReleases)) await this.deleteBlobs(old.files);
     } catch (e) {

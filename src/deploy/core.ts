@@ -666,7 +666,9 @@ export class DeployCore {
       await this.removeQuietly(fs, temps.filter(([, p]) => !applied.has(p)).map(([t]) => t));
       // When saving the record failed, it may exist after all: its copies stay.
       if (!recording) await this.deleteBlobs(files.filter((f) => !stuck.includes(f))).catch(() => undefined);
-      const why = `Publish failed (${(e as Error).message}).`;
+      // A database error is for the log only: its text can name hosts, tables or queries.
+      if (recording) console.error(JSON.stringify({ t: this.now().toISOString(), event: 'release_not_recorded', siteId, releaseId, error: String((e as Error).message).slice(0, 160) }));
+      const why = recording ? 'Publish failed (the history could not be saved).' : `Publish failed (${(e as Error).message}).`;
       if (!stuck.length) throw new DeployError('publish_failed', `${why} Changes already applied were rolled back.`);
       const paths = stuck.map((f) => f.path);
       const state = 'These files may already have the new version and could not be put back.';

@@ -141,7 +141,7 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
         });
       } catch (e) {
         if (e instanceof StarterError && e.code === 'busy') return fail('busy', e.detail, [site.id]);
-        log({ service_id: serviceId, ok: false, check: 'unknown', error: (e as Error).message.slice(0, 120) });
+        log({ service_id: serviceId, ok: false, check: 'unknown', error: (((e as Error).cause as Error | undefined) ?? (e as Error)).message.slice(0, 120) });
         return void res.json({ ok: true, state: 'unknown' });
       }
     }

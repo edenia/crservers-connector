@@ -1,0 +1,250 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+// @ts-expect-error ftp-srv ships no types we rely on
+import { FtpSrv } from 'ftp-srv';
+import { DeployCore } from '../src/deploy/core.js';
+import { FtpSiteFs } from '../src/deploy/ftpfs.js';
+import { FtpSlots, MAX_FTP_PER_HOST } from '../src/deploy/ftplimit.js';
+import { readSiteGuide } from '../src/deploy/siteguide.js';
+import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../src/deploy/stores.js';
+
+/**
+ * A real FTP server behind a proxy that counts control connections and can refuse or cut them, the way a hosting
+ * server does when its session limit is reached (it accepts and closes at once: "Server sent FIN packet").
+ */
+const noop = () => undefined;
+const quietLog: Record<string, unknown> = { trace: noop, debug: noop, info: noop, warn: noop, error: noop, fatal: noop };
+quietLog.child = () => quietLog;
+
+let root: string;
+let ftp: { listen(): Promise<unknown>; close(): Promise<unknown>; on(e: string, cb: (...a: any[]) => void): void };
+let proxy: Server;
+let port: number;
+let open = 0;
+let peak = 0;
+let refuseNext = 0;
+/** Like the hosting server's MaxInstances: connections above this are refused. */
+let serverMax = Infinity;
+let refused = 0;
+/** Sees every command; true cuts the connection instead of passing it on. */
+let cut: ((command: string) => boolean) | null = null;
+
+beforeAll(async () => {
+  const back = 41000 + Math.floor(Math.random() * 10000);
+  ftp = new FtpSrv({ url: `ftp://127.0.0.1:${back}`, pasv_url: '127.0.0.1', pasv_min: back + 1, pasv_max: back + 400, anonymous: false, greeting: 'test', log: quietLog });
+  ftp.on('login', (_: unknown, resolve: (o: { root: string }) => void) => resolve({ root }));
+  await ftp.listen();
+  proxy = createServer((c: Socket) => {
+    c.on('error', noop);
+    if (refuseNext > 0) {
+      refuseNext--;
+      return void c.end();
+    }
+    if (open >= serverMax) {
+      refused++;
+      return void c.end();
+    }
+    peak = Math.max(peak, ++open);
+    const s = connect(back, '127.0.0.1');
+    s.on('error', noop);
+    s.pipe(c);
+    c.on('data', (d) => {
+      if (cut?.(d.toString())) return void c.destroy();
+      s.write(d);
+    });
+    c.on('close', () => (open--, s.destroy()));
+    s.on('close', () => c.destroy());
+  });
+  await new Promise<void>((ok) => proxy.listen(0, '127.0.0.1', ok));
+  port = (proxy.address() as AddressInfo).port;
+});
+afterAll(async () => {
+  proxy.close();
+  await ftp.close();
+});
+beforeEach(() => {
+  if (root) rmSync(root, { recursive: true, force: true });
+  root = mkdtempSync(join(tmpdir(), 'crs-ftplimit-'));
+  writeFileSync(join(root, 'index.html'), 'v1');
+  writeFileSync(join(root, 'old.html'), 'old');
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'assets', 'a.css'), 'a{}');
+  peak = open;
+  refuseNext = 0;
+  serverMax = Infinity;
+  refused = 0;
+  cut = null;
+});
+
+const site = (slots?: FtpSlots) => new FtpSiteFs({ host: '127.0.0.1', port, user: 'u', password: 'p', secure: false }, slots);
+const newCore = () => new DeployCore({ drafts: new MemoryDraftStore(), releases: new MemoryReleaseStore(), blobs: new MemoryBlobStore() });
+const live = (p: string) => (existsSync(join(root, p)) ? readFileSync(join(root, p), 'utf8') : null);
+const unavailable = { code: 'unavailable' };
+
+describe('FTP connections per hosting server', () => {
+  it('60 files read at once all arrive, and a server with little room to spare never refuses one', async () => {
+    serverMax = MAX_FTP_PER_HOST * 2;
+    const core = newCore();
+    const got = await Promise.all(
+      Array.from({ length: 60 }, async () => {
+        const fs = site();
+        try {
+          return (await core.readFile('s', fs, 'index.html')).text;
+        } finally {
+          await fs.close();
+        }
+      }),
+    );
+    expect(got).toEqual(Array(60).fill('v1'));
+    expect(refused).toBe(0);
+    expect(peak).toBeGreaterThan(1);
+  });
+
+  it('never gives out more places than the limit, in order, and counts each server apart', async () => {
+    const slots = new FtpSlots(2, 5_000, 60_000);
+    const h = () => ({ idleMs: () => 0, yieldSlot: () => undefined });
+    const [a, b, c, d, other] = [h(), h(), h(), h(), h()];
+    const got: string[] = [];
+    await slots.acquire('one', a);
+    await slots.acquire('one', b);
+    const waitC = slots.acquire('one', c).then(() => got.push('c'));
+    const waitD = slots.acquire('one', d).then(() => got.push('d'));
+    await slots.acquire('two', other);
+    expect(got).toEqual([]);
+    slots.release('one', a);
+    slots.release('one', a); // twice changes nothing
+    await waitC;
+    expect(got).toEqual(['c']);
+    slots.release('one', b);
+    await waitD;
+    expect(got).toEqual(['c', 'd']);
+  });
+
+  it('a call that never gets its turn fails with "try again", and the place is free afterwards', async () => {
+    const slots = new FtpSlots(1, 60, 60_000);
+    const a = site(slots);
+    const b = site(slots);
+    await a.read('index.html');
+    await expect(b.stat('index.html')).rejects.toMatchObject(unavailable);
+    await a.close();
+    expect((await b.read('index.html')).toString()).toBe('v1');
+    await b.close();
+  });
+
+  it('an idle connection gives its place to a waiting call, and reconnects when used again', async () => {
+    const slots = new FtpSlots(1, 5_000, 40);
+    const a = site(slots);
+    const b = site(slots);
+    await a.read('index.html'); // now idle, as while it waits for a draft lock that b's call holds
+    expect((await b.read('index.html')).toString()).toBe('v1');
+    expect((await a.read('old.html')).toString()).toBe('old');
+    await Promise.all([a.close(), b.close()]);
+  });
+
+  it('refused connections do not use up places, and a closed site opens no new connection', async () => {
+    const slots = new FtpSlots(1, 100, 60_000);
+    const a = site(slots);
+    refuseNext = 3;
+    for (let i = 0; i < 3; i++) await expect(a.read('index.html')).rejects.toMatchObject(unavailable);
+    const b = site(slots);
+    expect((await b.read('index.html')).toString()).toBe('v1');
+    await b.close();
+    await a.close();
+    await expect(a.read('index.html')).rejects.toThrow('closed');
+  });
+});
+
+describe('a refused connection is never a missing file', () => {
+  it('stat, read_file, delete and the site guide say "try again"; a file that is really missing is still not found', async () => {
+    const core = newCore();
+    const fs = site();
+    for (const go of [() => fs.stat('index.html'), () => core.readFile('s', fs, 'index.html'), () => core.readFile('s', fs, 'assets/a.css'), () => readSiteGuide(fs)]) {
+      refuseNext = 1;
+      await expect(go()).rejects.toMatchObject(unavailable);
+    }
+    await expect(core.readFile('s', fs, 'no.html')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(core.readFile('s', fs, 'no/such/folder.html')).rejects.toMatchObject({ code: 'not_found' });
+    await fs.close();
+  });
+
+  it('a draft change stops at the first refused connection, marks no file, and works when tried again', async () => {
+    const core = newCore();
+    const start = site();
+    const d = await core.startDraft('s', start, 'test');
+    await start.close();
+    const fs = site();
+    refuseNext = 1;
+    const files = ['index.html', 'new.html'].map((path) => ({ path, content: Buffer.from('v2') }));
+    const r = await core.writeFiles(d.id, 's', fs, files);
+    expect(r.map((x) => x.ok)).toEqual([false, false]);
+    expect(r.every((x) => /try again/.test(x.error ?? ''))).toBe(true);
+    expect((await core.writeFiles(d.id, 's', fs, files)).every((x) => x.ok)).toBe(true);
+    expect((await core.preview(d.id, 's', fs)).conflicts).toEqual([]);
+    await fs.close();
+  });
+});
+
+describe('publish and undo when the server refuses mid-way', () => {
+  it('a refusal during the publish check cannot lead an undo to delete a file the client had', async () => {
+    const core = newCore();
+    const fs = site();
+    const d = await core.startDraft('s', fs, 'test');
+    await core.writeFiles(d.id, 's', fs, [{ path: 'new.html', content: Buffer.from('from the draft') }]);
+    await core.preview(d.id, 's', fs);
+    await fs.close();
+    // After the preview, the client puts a file of their own at the same path.
+    writeFileSync(join(root, 'new.html'), 'the client\'s own');
+
+    const pub = site();
+    refuseNext = 1;
+    await expect(core.publish(d.id, 's', pub, 'test')).rejects.toMatchObject(unavailable);
+    expect(live('new.html')).toBe('the client\'s own');
+    expect(await core.listReleases('s')).toEqual([]); // nothing an undo could act on
+    // Tried again, the check sees the client's file.
+    await expect(core.publish(d.id, 's', pub, 'test')).rejects.toMatchObject({ code: 'conflict' });
+    expect(live('new.html')).toBe('the client\'s own');
+    await pub.close();
+  });
+
+  it('a connection cut before a deletion rolls the publish back instead of recording the file as deleted', async () => {
+    const core = newCore();
+    const fs = site();
+    const d = await core.startDraft('s', fs, 'test');
+    await core.writeFiles(d.id, 's', fs, [{ path: 'index.html', content: Buffer.from('v2') }]);
+    await core.deleteFiles(d.id, 's', fs, ['old.html']);
+    await core.preview(d.id, 's', fs);
+    let renamed = false;
+    cut = (cmd) => {
+      if (/^RNTO/i.test(cmd)) renamed = true;
+      if (!renamed || !/^(MLSD|LIST)/i.test(cmd)) return false;
+      cut = null;
+      return true;
+    };
+    await expect(core.publish(d.id, 's', fs, 'test')).rejects.toMatchObject({ code: 'publish_failed' });
+    expect(cut).toBeNull(); // the cut happened
+    expect(live('index.html')).toBe('v1');
+    expect(live('old.html')).toBe('old');
+    expect(await core.listReleases('s')).toEqual([]);
+    await fs.close();
+  });
+
+  it('a refusal during an undo changes nothing, and the undo works when tried again', async () => {
+    const core = newCore();
+    const fs = site();
+    const d = await core.startDraft('s', fs, 'test');
+    await core.writeFiles(d.id, 's', fs, [{ path: 'index.html', content: Buffer.from('v2') }]);
+    await core.preview(d.id, 's', fs);
+    const rel = await core.publish(d.id, 's', fs, 'test');
+    await fs.close();
+    const undo = site();
+    refuseNext = 1;
+    await expect(core.revert('s', undo, rel.number, 'test')).rejects.toMatchObject(unavailable);
+    expect(live('index.html')).toBe('v2');
+    await core.revert('s', undo, rel.number, 'test');
+    expect(live('index.html')).toBe('v1');
+    await undo.close();
+  });
+});

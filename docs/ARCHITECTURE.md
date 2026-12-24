@@ -279,6 +279,10 @@ Either way the server applies the rules of `import_from_url`: media only, first 
 
 **Transport.** FTPS with certificate verification, using a deploy user whose home is the site's web root. The jail is enforced by the server, and paths are normalized again by the connector: no `..`, no symlinks.
 
+**Connection limit.** A shared hosting server accepts a fixed number of FTP sessions for all its clients together, so the connector holds at most 8 per hosting server, for everything it does (`src/deploy/ftplimit.ts`). Further calls wait their turn for up to 30 seconds, and while others wait, a connection that has been idle for a second gives up its place. The limit is per process; the service runs as one.
+
+**A refused connection is not a missing file.** When the server can't be reached, or the connection breaks, every read, check, publish and undo fails with `unavailable` ("try again in a minute"). "Not found" is only said when the server listed the folder without the file, or said the folder doesn't exist. A publish or undo that can't check the live site stops before changing it.
+
 ## What the AI can and can't do
 
 - **Allowed:** `html htm css js mjs json xml txt md svg png jpg jpeg webp gif avif ico woff woff2 ttf otf mp4 webm mp3 pdf webmanifest`, plus `robots.txt`, `sitemap.xml` and `/.well-known/*`.

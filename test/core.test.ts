@@ -209,6 +209,60 @@ describe('publish', () => {
     expect(noTemps()).toEqual([]);
   });
 
+  describe('a file the client saves while the publish uploads', () => {
+    /** Runs `edit` once, when the first temporary upload arrives: after the publish check, before go-live. */
+    const duringUpload = (edit: () => void) => {
+      let done = false;
+      fs.failOn = (op, p) => {
+        if (!done && op === 'write' && p.includes('.crs-tmp-')) {
+          done = true;
+          edit();
+        }
+        return false;
+      };
+    };
+    const draft = async () => {
+      const d = await core.startDraft(SITE, fs);
+      await core.writeFiles(d.id, SITE, fs, [
+        { path: 'about.html', content: b('about') },
+        { path: 'index.html', content: b('v2') },
+        { path: 'new.html', content: b('new') },
+      ]);
+      await core.deleteFiles(d.id, SITE, fs, ['old.html']);
+      await core.preview(d.id, SITE, fs);
+      return d;
+    };
+
+    it.each([
+      ['an edited page', 'index.html'],
+      ['an edit of the same length', 'index.html', '<h1>v9</h1>'],
+      ['a new page at the same path', 'new.html'],
+      ['a page the draft deletes', 'old.html'],
+    ])('%s is kept, and the rest is rolled back', async (_name, path, text = 'by the client') => {
+      const before = new Map([...fs.files.keys()].map((p) => [p, fs.text(p)]));
+      const d = await draft();
+      duringUpload(() => fs.put(path, text));
+      await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: [path], message: expect.stringContaining('Nothing was published') });
+      fs.failOn = null;
+      before.set(path, text);
+      expect(new Map([...fs.files.keys()].map((p) => [p, fs.text(p)]))).toEqual(before);
+      expect(await core.listReleases(SITE)).toEqual([]);
+      expect(blobs.blobs.size).toBe(0);
+      // The draft still knows it was made from the older file: publishing again is refused too.
+      await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict' });
+      expect(fs.text(path)).toBe(text);
+    });
+
+    it('during an undo: the undo is refused and the file is kept', async () => {
+      await publishChange((id) => core.writeFiles(id, SITE, fs, [{ path: 'index.html', content: b('v2') }]));
+      duringUpload(() => fs.put('index.html', 'by the client'));
+      await expect(core.revert(SITE, fs, 1, 't')).rejects.toMatchObject({ code: 'drift', paths: ['index.html'] });
+      fs.failOn = null;
+      expect(fs.text('index.html')).toBe('by the client');
+      expect(await core.listReleases(SITE)).toHaveLength(1);
+    });
+  });
+
   it('serializes publishes per site', async () => {
     const d1 = await core.startDraft(SITE, fs);
     const d2 = await core.startDraft(SITE, fs);

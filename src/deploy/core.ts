@@ -151,6 +151,9 @@ function fingerprint(e: SiteEntry): string {
   return `${e.size}:${e.modified}`;
 }
 
+/** Someone else changed a live file between the publish check and the moment to replace it. */
+class ChangedMeanwhile extends DeployError {}
+
 /** Whether the site's server can't be reached (as `isUnavailable`, which imports this file). */
 function unreachable(e: unknown): boolean {
   return e instanceof DeployError && e.code === 'unavailable';
@@ -655,12 +658,14 @@ export class DeployCore {
     let release: Release;
     try {
       for (const [tmp, path] of temps) {
+        await this.assertUnchanged(fs, path, previous.get(path) ?? null, cause);
         attempted.add(path);
         await fs.rename(tmp, path);
         applied.add(path);
       }
       for (const path of deletes) {
         if (!(await fs.stat(path))) continue;
+        await this.assertUnchanged(fs, path, previous.get(path) ?? null, cause);
         attempted.add(path);
         await fs.remove(path);
       }
@@ -674,6 +679,7 @@ export class DeployCore {
       if (!recording) await this.deleteBlobs(files.filter((f) => !stuck.includes(f))).catch(() => undefined);
       // A database error is for the log only: its text can name hosts, tables or queries.
       if (recording) console.error(JSON.stringify({ t: this.now().toISOString(), event: 'release_not_recorded', siteId, releaseId, error: String((e as Error).message).slice(0, 160) }));
+      if (!stuck.length && e instanceof ChangedMeanwhile) throw new DeployError(e.code, `${e.message}. Nothing was published: changes already applied were rolled back`, e.paths);
       const why = recording ? 'Publish failed (the history could not be saved).' : `Publish failed (${(e as Error).message}).`;
       if (!stuck.length) throw new DeployError('publish_failed', `${why} Changes already applied were rolled back.`);
       const paths = stuck.map((f) => f.path);
@@ -693,6 +699,16 @@ export class DeployCore {
 
     await this.removeEmptiedDirs(fs, deletes);
     return release;
+  }
+
+  /**
+   * Compares a live file with what the publish check saw, right before replacing or deleting it. The uploads in
+   * between can take a while, and a file the client saved meanwhile is in no saved copy: it would be lost for good.
+   */
+  private async assertUnchanged(fs: SiteFs, path: string, before: Buffer | null, cause: Release['cause']): Promise<void> {
+    const st = await fs.stat(path);
+    const same = st ? before !== null && st.size === before.length && sha256(await fs.read(path)) === sha256(before) : before === null;
+    if (!same) throw new ChangedMeanwhile(cause === 'revert' ? 'drift' : 'conflict', 'The live site changed while this was being applied', [path]);
   }
 
   private async isRecorded(siteId: string, id: string): Promise<boolean> {

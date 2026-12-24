@@ -24,7 +24,9 @@ export type DeployErrorCode =
   | 'publish_unrecorded'
   | 'other_site'
   /** The site's server could not be reached (ftplimit.ts): nothing is known about its files. */
-  | 'unavailable';
+  | 'unavailable'
+  /** The server refused the site's login (ftplogins.ts): as unavailable, but trying again doesn't help. */
+  | 'login_refused';
 
 export class DeployError extends Error {
   constructor(
@@ -151,9 +153,42 @@ function fingerprint(e: SiteEntry): string {
   return `${e.size}:${e.modified}`;
 }
 
+/** Someone else changed a live file between the publish check and the moment to replace it. */
+class ChangedMeanwhile extends DeployError {}
+
+/** Above this many files, the last look before replacing a file may use a listing up to LISTING_REUSE_MS old. */
+const BIG_PUBLISH_FILES = 30;
+const LISTING_REUSE_MS = 1_000;
+
+/** Looks files up in listings of their folders, and uses a listing again while it is younger than `reuseMs`. */
+class Listings {
+  private readonly dirs = new Map<string, { at: number; files: Map<string, SiteEntry> }>();
+
+  constructor(
+    private readonly fs: SiteFs,
+    private readonly reuseMs: number,
+  ) {}
+
+  async stat(path: string): Promise<SiteEntry | null> {
+    if (!this.reuseMs) return this.fs.stat(path);
+    const dir = dirOf(path);
+    let l = this.dirs.get(dir);
+    if (!l || Date.now() - l.at >= this.reuseMs) {
+      const at = Date.now();
+      try {
+        l = { at, files: new Map((await this.fs.list(dir)).filter((e) => e.type === 'file').map((e) => [e.path, e])) };
+      } catch {
+        return this.fs.stat(path); // it tells a missing folder from a failed connection
+      }
+      this.dirs.set(dir, l);
+    }
+    return l.files.get(path) ?? null;
+  }
+}
+
 /** Whether the site's server can't be reached (as `isUnavailable`, which imports this file). */
 function unreachable(e: unknown): boolean {
-  return e instanceof DeployError && e.code === 'unavailable';
+  return e instanceof DeployError && (e.code === 'unavailable' || e.code === 'login_refused');
 }
 
 function tempName(path: string): string {
@@ -630,15 +665,26 @@ export class DeployCore {
 
     // Phase 1: temporary uploads.
     const temps: [tmp: string, path: string][] = [];
+    /** Size and date of each live file when its content was last compared: the same again means no new download. */
+    const seen = new Map<string, string | null>();
     try {
       for (const [path, data] of writes) {
         const tmp = tempName(path);
         temps.push([tmp, path]); // first, so that half an upload is removed too
         await fs.write(tmp, data);
       }
+      // Everything is compared before the first file goes live, so a file saved meanwhile rarely needs a rollback.
+      // One listing per folder is enough here: a file saved after it has another size or date at the last look below.
+      const listed = new Listings(fs, Infinity);
+      for (const path of touched) {
+        const st = await listed.stat(path);
+        if (st || !deletes.has(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause);
+        seen.set(path, st && fingerprint(st));
+      }
     } catch (e) {
       await this.removeQuietly(fs, temps.map(([t]) => t));
       await this.deleteBlobs(files);
+      if (e instanceof ChangedMeanwhile) throw new DeployError(e.code, `${e.message}. Nothing was published`, e.paths);
       throw new DeployError('publish_failed', `Upload failed; nothing on the live site changed (${(e as Error).message})`);
     }
 
@@ -648,15 +694,21 @@ export class DeployCore {
     const attempted = new Set<string>();
     const applied = new Set<string>();
     let recording = false;
+    // A new listing per file, except in a big publish: the site would stay half updated for seconds.
+    const latest = new Listings(fs, touched.length > BIG_PUBLISH_FILES ? LISTING_REUSE_MS : 0);
     let release: Release;
     try {
       for (const [tmp, path] of temps) {
+        const st = await latest.stat(path);
+        if ((st && fingerprint(st)) !== seen.get(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause);
         attempted.add(path);
         await fs.rename(tmp, path);
         applied.add(path);
       }
       for (const path of deletes) {
-        if (!(await fs.stat(path))) continue;
+        const st = await latest.stat(path);
+        if (!st) continue;
+        if (fingerprint(st) !== seen.get(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause);
         attempted.add(path);
         await fs.remove(path);
       }
@@ -670,6 +722,7 @@ export class DeployCore {
       if (!recording) await this.deleteBlobs(files.filter((f) => !stuck.includes(f))).catch(() => undefined);
       // A database error is for the log only: its text can name hosts, tables or queries.
       if (recording) console.error(JSON.stringify({ t: this.now().toISOString(), event: 'release_not_recorded', siteId, releaseId, error: String((e as Error).message).slice(0, 160) }));
+      if (!stuck.length && e instanceof ChangedMeanwhile) throw new DeployError(e.code, `${e.message}. Nothing was published: changes already applied were rolled back`, e.paths);
       const why = recording ? 'Publish failed (the history could not be saved).' : `Publish failed (${(e as Error).message}).`;
       if (!stuck.length) throw new DeployError('publish_failed', `${why} Changes already applied were rolled back.`);
       const paths = stuck.map((f) => f.path);
@@ -688,6 +741,16 @@ export class DeployCore {
     }
 
     return release;
+  }
+
+  /**
+   * Compares a live file with what the publish check saw, right before replacing or deleting it. The uploads in
+   * between can take a while, and a file the client saved meanwhile is in no saved copy: it would be lost for good.
+   * `st`: the file as just listed.
+   */
+  private async assertUnchanged(fs: SiteFs, path: string, before: Buffer | null, st: SiteEntry | null, cause: Release['cause']): Promise<void> {
+    const same = st ? before !== null && st.size === before.length && sha256(await fs.read(path)) === sha256(before) : before === null;
+    if (!same) throw new ChangedMeanwhile(cause === 'revert' ? 'drift' : 'conflict', 'The live site changed while this was being applied', [path]);
   }
 
   private async isRecorded(siteId: string, id: string): Promise<boolean> {
@@ -750,6 +813,9 @@ export class DeployCore {
     const tmp = tempName(f.path);
     try {
       await fs.write(tmp, before);
+      // The client may have saved the file during that upload: then theirs stays.
+      const now = (await fs.stat(f.path)) ? sha256(await fs.read(f.path)) : null;
+      if (now !== cur) return await this.removeQuietly(fs, [tmp]);
       await fs.rename(tmp, f.path);
     } catch (e) {
       await this.removeQuietly(fs, [tmp]);

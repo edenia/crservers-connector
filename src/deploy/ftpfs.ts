@@ -1,6 +1,8 @@
 import { Readable, Writable } from 'node:stream';
 import { Client, FileType, FTPError, type FileInfo } from 'basic-ftp';
+import { DeployError } from './core.js';
 import { ftpSlots, isUnavailable, unavailable, type FtpSlots, type SlotHolder } from './ftplimit.js';
+import { FtpLogins, ftpLogins } from './ftplogins.js';
 import { baseOf, dirOf, type SiteEntry, type SiteFs } from './sitefs.js';
 
 /**
@@ -38,11 +40,15 @@ export class FtpSiteFs implements SiteFs {
   /** The place this connection holds on its server (ftplimit.ts), while it has one. */
   private slot: SlotHolder | null = null;
   private ended = false;
+  private readonly loginId: string;
 
   constructor(
     private readonly cfg: FtpSiteConfig,
     private readonly slots: FtpSlots = ftpSlots,
-  ) {}
+    private readonly logins: FtpLogins = ftpLogins,
+  ) {
+    this.loginId = FtpLogins.id(this.hostKey, cfg.user, cfg.password);
+  }
 
   /** basic-ftp is strictly sequential per connection; serialize every operation. */
   private run<T>(fn: (c: Client) => Promise<T>): Promise<T> {
@@ -69,10 +75,13 @@ export class FtpSiteFs implements SiteFs {
   }
 
   /** The connection failed, which says nothing about the site's files. Logged here once, whoever handles it. */
-  private lost(e: unknown): Error {
+  private lost(err: unknown): Error {
+    const refused = err instanceof DeployError && err.code === 'login_refused';
+    if (refused && err.cause === undefined) return err; // remembered, not a new attempt
+    const e = refused ? err.cause : err;
     const code = e instanceof FTPError ? e.code : undefined;
-    console.error(JSON.stringify({ t: new Date().toISOString(), event: 'ftp_unavailable', host: this.cfg.host, ...(code ? { code } : {}), error: String((e as Error)?.message ?? e).slice(0, 160) }));
-    return unavailable(e);
+    console.error(JSON.stringify({ t: new Date().toISOString(), event: refused ? 'ftp_login_refused' : 'ftp_unavailable', host: this.cfg.host, ...(code ? { code } : {}), error: String((e as Error)?.message ?? e).slice(0, 160) }));
+    return refused ? err : unavailable(e);
   }
 
   private get hostKey(): string {
@@ -104,17 +113,18 @@ export class FtpSiteFs implements SiteFs {
 
   private async connect(): Promise<Client> {
     if (this.client && !this.client.closed) return this.client;
+    this.logins.check(this.loginId); // a login refused recently doesn't even take a place
     if (!this.slot) await this.takeSlot();
     const c = new Client(this.cfg.timeoutMs ?? 30_000);
     try {
-      await c.access({
+      await this.logins.login(this.loginId, () => c.access({
         host: this.cfg.host,
         port: this.cfg.port ?? 21,
         user: this.cfg.user,
         password: this.cfg.password,
         secure: this.cfg.secure,
         secureOptions: this.cfg.secure ? { servername: this.cfg.host, rejectUnauthorized: !this.cfg.allowSelfSigned } : undefined,
-      });
+      }));
     } catch (e) {
       // A refused login (stale password, TLS failure) leaves the socket open on the server until its own timeout;
       // on a shared hosting server those idle sessions count against the limit for every site (incident 2026-12-23).

@@ -5,8 +5,8 @@ import type { SupportLog } from '../db/support.js';
 import type { SiteFs } from '../deploy/sitefs.js';
 import type { SiteKind, SiteRepo } from '../sites.js';
 import { HELPER_INPUT_MAX, type StarterHelpers } from './helpers.js';
-import { checkFacts, StarterError, type StarterSiteService } from './site.js';
-import type { Renderer } from './templates.js';
+import { checkFacts, checkOwnPhoto, StarterError, type StarterSiteService } from './site.js';
+import type { OwnPhoto, Renderer } from './templates.js';
 
 /**
  * POST /client-area/starter-site: the client area's "Cree su sitio web" wizard asks the connector to publish the
@@ -14,6 +14,7 @@ import type { Renderer } from './templates.js';
  * (X-Crs-Signature, `at` within 5 minutes, single-use `nonce`). Not an MCP tool.
  *
  * Body: { at, nonce, service_id, client_id?, action?: "publish" (default) | "check", facts: {…facts v1…} (publish),
+ *         photo_files?: { "hero.jpg": base64, … } (publish with facts.photo "own": the client's cover photo),
  *         registration: { account_id?, domain, kind?, protected_dirs?, site_setup? } }  (one ClientAreaSite entry)
  * suggest: { lang, text, name, area? } → { ok: true, description: string | null, outcome }   (chat intake, no site access)
  * parse:   { lang, field: "hours" | "address", text } → { ok: true, hours? | location?, outcome }
@@ -25,7 +26,7 @@ import type { Renderer } from './templates.js';
  *   deploy user sealed as in the code exchange (node host, user, password; src/auth/sitesetup.ts).
  * Answer: { ok: true, release_id, release_number, draft: "ai" | "plain", url, languages }
  *   `languages` is what was published: the second language is left out when the draft gave no text for it.
- *      or { ok: false, error: "not_placeholder" | "bad_facts" | "registration_failed" | "publish_failed" | "site_frozen" | "busy" | "replay" | "bad_request", detail }
+ *      or { ok: false, error: "not_placeholder" | "bad_facts" | "registration_failed" | "publish_failed" | "site_frozen" | "busy" | "photo_missing" | "replay" | "bad_request", detail }
  */
 export interface StarterEndpointDeps {
   pool: Pool;
@@ -39,11 +40,11 @@ export interface StarterEndpointDeps {
   helpers?: StarterHelpers;
 }
 
-/** Body size limit: facts (a few KB) plus the sealed deploy user. */
-export const STARTER_BODY_LIMIT = '64kb';
+/** Body size limit: facts (a few KB), the sealed deploy user and, when the client uploaded one, the cover photo's five files. */
+export const STARTER_BODY_LIMIT = '2500kb';
 
 const KINDS: SiteKind[] = ['main', 'secondary', 'subdomain'];
-const STATUS: Record<string, number> = { not_placeholder: 409, bad_facts: 400, site_frozen: 409, busy: 409, publish_failed: 502, registration_failed: 502 };
+const STATUS: Record<string, number> = { not_placeholder: 409, bad_facts: 400, site_frozen: 409, busy: 409, photo_missing: 409, publish_failed: 502, registration_failed: 502 };
 
 export function starterSiteEndpoint(d: StarterEndpointDeps) {
   return async (req: Request, res: Response): Promise<void> => {
@@ -97,9 +98,11 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     };
 
     let facts;
+    let ownPhoto: OwnPhoto | undefined;
     if (action === 'publish') {
       try {
         facts = checkFacts(d.renderer, j.facts, domain);
+        ownPhoto = checkOwnPhoto(d.renderer, facts, j.photo_files);
       } catch (e) {
         if (e instanceof StarterError) return fail(e.code, e.detail);
         throw e;
@@ -147,7 +150,7 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     }
 
     try {
-      const r = await withSiteFs(d, site.id, (fs) => d.service.publish({ site, fs, facts: facts! }));
+      const r = await withSiteFs(d, site.id, (fs) => d.service.publish({ site, fs, facts: facts!, ...(ownPhoto ? { ownPhoto } : {}) }));
       log({ service_id: serviceId, ok: true, release: r.releaseNumber, draft: r.draft, draft_outcome: r.draftOutcome, mode: r.mode, template: facts!.template, languages: r.languages.length });
       d.support?.record({ kind: 'starter_site', ok: true, serviceId, siteIds: [site.id] });
       res.json({ ok: true, release_id: r.releaseId, release_number: r.releaseNumber, draft: r.draft, url: r.url, languages: r.languages });

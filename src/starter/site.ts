@@ -1,5 +1,6 @@
 import pg, { type Pool } from 'pg';
 import { DeployError, sha256, type DeployCore } from '../deploy/core.js';
+import { assertMediaMatches, ImportError } from '../deploy/fetchurl.js';
 import { SITE_GUIDE, SITE_GUIDE_MAX_BYTES } from '../deploy/paths.js';
 import type { SiteEntry, SiteFs } from '../deploy/sitefs.js';
 import { isSkeletonPath, matchesSkeleton } from '../deploy/skeleton.js';
@@ -10,7 +11,7 @@ import { stripMarkup } from './sanitize.js';
 import { inServiceTx } from './servicetx.js';
 import { checkText, indexFacts } from './validate.js';
 import type { Drafter, DraftResult } from './draft.js';
-import { type Facts, type GivenSlots, type Lang, type LangTexts, type Renderer, type Template } from './templates.js';
+import { type Facts, type GivenSlots, type Lang, type LangTexts, type OwnPhoto, type Renderer, type Template } from './templates.js';
 
 /**
  * Publishing a starter site (docs/ARCHITECTURE.md, "Starter sites"). The rendered site becomes an ordinary
@@ -24,7 +25,7 @@ export const STARTER_RELEASE_BY = 'Sitio inicial / Starter site';
 /** Author of the draft changes inside the starter release. */
 const STARTER_DRAFT_BY = 'CR Servers';
 
-export type StarterErrorCode = 'not_placeholder' | 'bad_facts' | 'site_frozen' | 'busy' | 'publish_failed';
+export type StarterErrorCode = 'not_placeholder' | 'bad_facts' | 'site_frozen' | 'busy' | 'publish_failed' | 'photo_missing';
 
 export class StarterError extends Error {
   constructor(
@@ -263,6 +264,33 @@ export function checkFacts(r: Renderer, raw: unknown, domain: string): Facts {
 }
 
 
+/** Largest file of an own cover photo (the client area compresses them well under this). */
+export const OWN_PHOTO_MAX_BYTES = 600_000;
+
+/** The own cover photo as the request carries it (file name → base64); undefined when it has none. Throws bad_facts. */
+export function checkOwnPhoto(r: Renderer, facts: Facts, raw: unknown): OwnPhoto | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const bad = (why: string) => new StarterError('bad_facts', `photo_files: ${why}`);
+  if (facts.photo !== r.ownPhotoId) throw bad(`only with facts.photo "${r.ownPhotoId}"`);
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw bad('must be an object');
+  const names = Object.keys(raw);
+  if (names.length !== r.photoFiles.length || !r.photoFiles.every((f) => names.includes(f))) throw bad(`must hold exactly ${r.photoFiles.join(', ')}`);
+  const out: OwnPhoto = {};
+  for (const f of r.photoFiles) {
+    const v = (raw as Record<string, unknown>)[f];
+    if (typeof v !== 'string' || v.length > Math.ceil(OWN_PHOTO_MAX_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(v)) throw bad(`${f} is not base64 or is too large`);
+    const data = Buffer.from(v, 'base64');
+    try {
+      assertMediaMatches(f, data);
+    } catch (e) {
+      if (e instanceof ImportError) throw bad(`${f} is not an image of that type`);
+      throw e;
+    }
+    out[f] = data;
+  }
+  return out;
+}
+
 export class StarterSiteService {
   constructor(private readonly d: StarterDeps) {}
 
@@ -272,7 +300,7 @@ export class StarterSiteService {
    */
   // The owner's "approve every publish" setting is for assistants' publishes; this one is the owner's own action in
   // the client area (or staff's, after talking to the client), so it publishes directly. Undo works as usual.
-  async publish(input: { site: Site; fs: SiteFs; facts: Facts; staff?: boolean; given?: GivenSlots }): Promise<StarterResult> {
+  async publish(input: { site: Site; fs: SiteFs; facts: Facts; staff?: boolean; given?: GivenSlots; ownPhoto?: OwnPhoto }): Promise<StarterResult> {
     const { site, fs } = input;
     let facts = input.facts;
     if (site.status !== 'active') throw new StarterError('site_frozen', 'Publishing is paused for this service');
@@ -291,6 +319,16 @@ export class StarterSiteService {
         throw new StarterError('not_placeholder', 'The site has files that are not the hosting placeholder, and it changed since its starter release');
       }
       const mode: StarterResult['mode'] = kind === 'starter_unchanged' ? 'update' : 'first';
+
+      // The client's own photo: the files sent now, else the ones the last starter publish left on the site. Settled
+      // before the AI draft, so a missing photo never spends it.
+      const own = this.d.renderer.ownPhotoId;
+      const wantsOwn = (facts.photo ?? (mode === 'update' ? state?.facts.photo : undefined)) === own;
+      let ownPhoto: OwnPhoto | undefined;
+      if (wantsOwn) {
+        ownPhoto = input.ownPhoto ?? (mode === 'update' && state?.facts.photo === own ? await this.livePhoto(fs, checked.hashes) : undefined);
+        if (!ownPhoto) throw new StarterError('photo_missing', 'The own cover photo was not sent and the site does not have it');
+      }
 
       // Texts: staff-reviewed ones; else the last starter publish's (update); else the one AI draft.
       let given: GivenSlots;
@@ -314,10 +352,10 @@ export class StarterSiteService {
           outcome = 'used';
         }
       }
-      // Hero photo: the client's pick; else the one kept from the last starter publish (update) or the draft's;
+      // Hero photo: the client's own; else the client's pick; else the one kept from the last starter publish (update) or the draft's;
       // else the keyword pre-selection. Only ids the template offers.
       const offered = (id: string | undefined) => (id && tpl.photos.some((p) => p.id === id) ? id : undefined);
-      const photo = offered(facts.photo) ?? (mode === 'update' ? offered(state?.facts.photo) : undefined) ?? offered(draftPhoto) ?? this.d.renderer.suggestPhoto(tpl, facts);
+      const photo = wantsOwn ? own : offered(facts.photo) ?? (mode === 'update' ? offered(state?.facts.photo) : undefined) ?? offered(draftPhoto) ?? this.d.renderer.suggestPhoto(tpl, facts);
       facts = { ...facts, photo };
       given = onlyLanguages(given, facts.languages);
       const usedAi = Object.values(given).some((g) => g && Object.keys(g).length > 0);
@@ -326,7 +364,7 @@ export class StarterSiteService {
       const second = facts.languages[1];
       if (second && !hasText(given[second])) facts = { ...facts, languages: [facts.languages[0]!] };
 
-      const files = this.d.renderer.renderSite(facts, given);
+      const files = this.d.renderer.renderSite(facts, given, ownPhoto);
       const guide = files.get(SITE_GUIDE);
       if (guide && guide.length > SITE_GUIDE_MAX_BYTES) throw new StarterError('publish_failed', 'The rendered site guide is over the guide size limit');
       const stale = mode === 'update' && state ? Object.keys(state.files).filter((p) => !files.has(p) && live.has(p)) : [];
@@ -393,6 +431,23 @@ export class StarterSiteService {
         throw e;
       }
     });
+  }
+
+  /**
+   * The own photo as it is on the site now, or undefined when any of its files is missing. `hashes` are the site's
+   * files as this publish checked them (all still what the last starter publish wrote): a file that changed since
+   * is a change to the site, not a photo to keep.
+   */
+  private async livePhoto(fs: SiteFs, hashes: Map<string, string>): Promise<OwnPhoto | undefined> {
+    const out: OwnPhoto = {};
+    for (const f of this.d.renderer.photoFiles) {
+      const want = hashes.get(`images/${f}`);
+      if (!want) return undefined;
+      const data = await fs.read(`images/${f}`);
+      if (sha256(data) !== want) throw new StarterError('not_placeholder', 'The site changed while the starter site was being prepared');
+      out[f] = data;
+    }
+    return out;
   }
 
   /**

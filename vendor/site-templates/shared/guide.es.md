@@ -6,7 +6,7 @@ Sitio de una página de {business.name} ({business.domain}), hecho con la planti
 Si es una de las primeras conversaciones con el dueño:
 - Explíquele en pocas frases que puede pedir cambios de textos, fotos, secciones y diseño, y que cada cambio se revisa en una vista previa antes de publicarse.
 - Ofrézcale completar las secciones que todavía están ocultas (abajo), una a la vez, con datos reales que él le dé.
-- Ofrézcale cambiar la foto de portada por una propia: la actual es una foto de Costa Rica de muestra.
+- {cover}
 - Para volver atrás después de publicar: que diga "vuelva a la versión anterior del sitio".
 
 ## Cómo está armado

@@ -71,8 +71,18 @@ export function suggestPhoto(tpl, facts) {
   return best.id;
 }
 
-/** The photo the site uses: the one in the facts if the template offers it, else the template's first. */
+/** `facts.photo` when the client uploaded their own cover photo; its files come with the render call (`ownPhoto`). */
+export const OWN_PHOTO = 'own';
+/** The files of a cover photo, ours or the client's, under images/. */
+export const PHOTO_FILES = ['hero.jpg', 'hero.webp', 'hero-800.jpg', 'hero-800.webp', 'og.jpg'];
+
+/** The photo the site uses: the client's own, the one in the facts if the template offers it, else the template's first. */
 export function chosenPhoto(tpl, facts) {
+  if (facts.photo === OWN_PHOTO) {
+    // Nobody described the photo: its alt text says whose it is and claims nothing about what it shows.
+    const alt = (lang) => tpl.strings[lang].own_photo_alt.replace('{business.name}', () => facts.business.name);
+    return { id: OWN_PHOTO, alt: { es: alt('es'), en: alt('en') }, credit: null };
+  }
   return tpl.photos.find((p) => p.id === facts.photo) ?? tpl.photos[0];
 }
 
@@ -214,11 +224,13 @@ function ldJson(tpl, facts, slots, u) {
   const data = {
     '@context': 'https://schema.org',
     '@type': tpl.manifest.schema_type,
-    // One id and one address in both languages: it is the same business. No image: the hero is a stock photo.
+    // One id and one address in both languages: it is the same business. An image only when
+    // the cover is the client's own photo: a stock photo is not the business.
     ...(u.base ? { '@id': `${u.base}/#business` } : {}),
     name: facts.business.name,
     ...(slots['about.body'] || facts.business.description ? { description: slots['about.body'] ?? facts.business.description } : {}),
     ...(u.base ? { url: `${u.base}/` } : {}),
+    ...(u.base && facts.photo === OWN_PHOTO ? { image: `${u.base}/images/hero.jpg` } : {}),
     ...(c.phone || c.whatsapp ? { telephone: c.phone ?? c.whatsapp } : {}),
     ...(c.email ? { email: c.email } : {}),
     ...(loc.address || loc.area
@@ -397,9 +409,11 @@ function walk(dir) {
 /**
  * The whole site: Map of path (relative to the web root) → Buffer.
  * `given` = { es: {slotId: text}, en: {...} } from the AI draft; missing slots use plain substitution.
+ * `ownPhoto` = the client's cover photo, { 'hero.jpg': Buffer, … } with every PHOTO_FILES name; needed when facts.photo is 'own'.
  */
-export function renderSite(name, facts, given = {}, { year = new Date().getFullYear(), root = ROOT } = {}) {
+export function renderSite(name, facts, given = {}, { year = new Date().getFullYear(), root = ROOT, ownPhoto } = {}) {
   validateFacts(facts);
+  if (facts.photo === OWN_PHOTO && !PHOTO_FILES.every((f) => ownPhoto?.[f]?.length)) throw new Error('the files of the own cover photo are missing');
   if (facts.template !== name) throw new Error(`facts are for ${facts.template}, not ${name}`);
   const tpl = loadTemplate(name, root);
   const files = new Map();
@@ -434,8 +448,12 @@ export function renderSite(name, facts, given = {}, { year = new Date().getFullY
   for (const src of [join(root, 'shared', 'assets'), join(tpl.dir, 'assets')]) {
     for (const p of walk(src)) files.set(`assets/${relative(src, p)}`, readFileSync(p));
   }
-  const photoDir = join(root, 'shared', 'photos', chosenPhoto(tpl, facts).id);
-  for (const p of walk(photoDir)) files.set(`images/${relative(photoDir, p)}`, readFileSync(p));
+  if (facts.photo === OWN_PHOTO) {
+    for (const f of PHOTO_FILES) files.set(`images/${f}`, ownPhoto[f]);
+  } else {
+    const photoDir = join(root, 'shared', 'photos', chosenPhoto(tpl, facts).id);
+    for (const p of walk(photoDir)) files.set(`images/${relative(photoDir, p)}`, readFileSync(p));
+  }
   for (const p of walk(join(tpl.dir, 'images'))) files.set(`images/${relative(join(tpl.dir, 'images'), p)}`, readFileSync(p));
   return files;
 }
@@ -485,6 +503,10 @@ function guide(tpl, facts) {
     template: tpl.manifest.label_es,
     languages: langLine,
     template_version: tpl.manifest.version,
+    cover:
+      facts.photo === OWN_PHOTO
+        ? 'La foto de portada es del dueño. Si la cambia, cambie también `og.jpg`. Pregúntele qué muestra y mejore su texto alternativo (`alt`).'
+        : 'Ofrézcale cambiar la foto de portada por una propia: la actual es una foto de Costa Rica de muestra.',
   };
-  return tpl.guide.replace(/\{(business\.name|business\.domain|template|languages|template_version)\}/g, (_, k) => values[k]);
+  return tpl.guide.replace(/\{(business\.name|business\.domain|template|languages|template_version|cover)\}/g, (_, k) => values[k]);
 }

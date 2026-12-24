@@ -33,10 +33,10 @@ beforeAll(async () => {
   r = await loadRenderer();
 });
 
-describe('bundled templates (v0.1.5)', () => {
+describe('bundled templates (own cover photo)', () => {
   it('bundles all five templates', () => {
     expect(r.available().sort()).toEqual(['general', 'restaurante', 'servicios', 'tienda', 'turismo']);
-    expect(r.pinned).toMatch(/^v0\.1\.5 \(b2ad75c/);
+    expect(r.pinned).toMatch(/^feat\/starter-own-photo \(/);
   });
 
   it.each(fixtures)('%s: builds draft requests, publishes over the placeholder, re-publishes while unchanged', async (file) => {

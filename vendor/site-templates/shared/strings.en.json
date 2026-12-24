@@ -30,6 +30,7 @@
   "not_found_back": "Go to the home page",
   "llms_location": "Location",
   "llms_to": "to",
+  "own_photo_alt": "Photo of {business.name}",
   "llms_phone": "Phone",
   "llms_email": "Email",
   "llms_site": "Website",

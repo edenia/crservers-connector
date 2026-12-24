@@ -240,6 +240,22 @@ describe('POST /client-area/starter-site', () => {
     expect(await withSiteFs(slow, 's', async () => 2)).toBe(2);
   });
 
+  it('own cover photo: published from photo_files within the body limit, over one FTP connection; 409 photo_missing without them', async () => {
+    const reg = { account_id: 70, domain: DOMAIN, site_setup: setup() };
+    const own = { ...facts, photo: 'own' };
+    const missing = await call({ service_id: 70, facts: own, registration: reg });
+    expect(missing.status).toBe(409);
+    expect(missing.json).toMatchObject({ ok: false, error: 'photo_missing' });
+    // 1.5 MB in all, more than the client area sends.
+    const files = Object.fromEntries(r.photoFiles.map((f) => [f, Buffer.concat([f.endsWith('.webp') ? Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')]) : Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(300_000)])]));
+    const before = opened;
+    const ok = await call({ service_id: 70, facts: own, photo_files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, v.toString('base64')])), registration: reg });
+    expect(ok.json).toMatchObject({ ok: true });
+    expect(opened - before).toBe(1);
+    expect((await fs.read('images/og.jpg')).equals(files['og.jpg']!)).toBe(true);
+    expect((await call({ service_id: 70, facts: own, photo_files: { 'hero.jpg': 'x' }, registration: reg })).status).toBe(400);
+  });
+
   it('refuses a missing domain or service', async () => {
     expect((await call({ facts, registration: {} })).status).toBe(400);
     expect((await call({ service_id: -1, facts, registration: { domain: DOMAIN } })).status).toBe(400);

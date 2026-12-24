@@ -16,7 +16,7 @@ export interface Facts {
   template: string;
   languages: Lang[];
   business: { name: string; description?: string; domain?: string };
-  /** Hero photo id from the template's set (shared/photos.json); the template's first when absent. */
+  /** Hero photo id from the template's set (shared/photos.json); the template's first when absent; "own" = the client's photo. */
   photo?: string;
   contact?: { whatsapp?: string; phone?: string; email?: string };
   location?: { address?: string; area?: string; lat?: number; lon?: number };
@@ -62,6 +62,9 @@ export type ItemTexts = { name: string; text: string }[];
 export type LangTexts = { [slotId: string]: string | ItemTexts | undefined; items?: ItemTexts };
 export type GivenSlots = Partial<Record<Lang, LangTexts>>;
 
+/** The client's own cover photo: file name (hero.jpg, …; `photoFiles`) → content. */
+export type OwnPhoto = Record<string, Buffer>;
+
 interface FactsLib {
   validateFacts(f: unknown): Facts;
   fact(f: Facts, path: string): unknown;
@@ -73,7 +76,9 @@ interface RenderLib {
   sectionShown(section: SectionSpec, facts: Facts): boolean;
   fallbackSlots(tpl: Template, facts: Facts, lang: Lang): Record<string, string>;
   suggestPhoto(tpl: Template, facts: Facts): string;
-  renderSite(name: string, facts: Facts, given: unknown, opts: { year?: number; root: string }): Map<string, Buffer>;
+  renderSite(name: string, facts: Facts, given: unknown, opts: { year?: number; root: string; ownPhoto?: OwnPhoto }): Map<string, Buffer>;
+  OWN_PHOTO: string;
+  PHOTO_FILES: string[];
 }
 
 export interface Renderer {
@@ -89,7 +94,12 @@ export interface Renderer {
   fallbackSlots: RenderLib['fallbackSlots'];
   /** Keyword pre-selection of a hero photo id from the business name and description. */
   suggestPhoto: RenderLib['suggestPhoto'];
-  renderSite(facts: Facts, given: GivenSlots, year?: number): Map<string, Buffer>;
+  /** `ownPhoto` is needed when facts.photo is `ownPhotoId`. */
+  renderSite(facts: Facts, given: GivenSlots, ownPhoto?: OwnPhoto): Map<string, Buffer>;
+  /** The value of facts.photo that means the client's own photo. */
+  ownPhotoId: string;
+  /** The file names of a cover photo, under images/ on the site. */
+  photoFiles: string[];
 }
 
 export const DEFAULT_TEMPLATES_DIR = fileURLToPath(new URL('../../vendor/site-templates', import.meta.url));
@@ -113,7 +123,9 @@ export async function loadRenderer(root = DEFAULT_TEMPLATES_DIR): Promise<Render
     sectionShown: render.sectionShown,
     fallbackSlots: render.fallbackSlots,
     suggestPhoto: render.suggestPhoto,
-    renderSite: (f, given, year) => render.renderSite(f.template, f, given, { root, ...(year ? { year } : {}) }),
+    renderSite: (f, given, ownPhoto) => render.renderSite(f.template, f, given, { root, ...(ownPhoto ? { ownPhoto } : {}) }),
+    ownPhotoId: render.OWN_PHOTO,
+    photoFiles: render.PHOTO_FILES,
   };
 }
 

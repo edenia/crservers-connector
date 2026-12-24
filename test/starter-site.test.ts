@@ -8,7 +8,7 @@ import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { StarterDrafter } from '../src/starter/draft.js';
 import type { DraftRequest } from '../src/starter/prompt.js';
 import type { DraftProvider } from '../src/starter/providers.js';
-import { checkFacts, MemoryStarterStore, memoryServiceLock, STARTER_RELEASE_BY, StarterError, StarterSiteService } from '../src/starter/site.js';
+import { checkFacts, checkOwnPhoto, MemoryStarterStore, OWN_PHOTO_MAX_BYTES, memoryServiceLock, STARTER_RELEASE_BY, StarterError, StarterSiteService } from '../src/starter/site.js';
 import { loadRenderer, type Facts, type Renderer } from '../src/starter/templates.js';
 import { fullSkeletonFiles } from './fixtures/skeleton.js';
 
@@ -444,5 +444,71 @@ describe('staff texts', () => {
     expect(res.draftOutcome).toBe('staff_texts');
     expect(provider.calls).toBe(0);
     expect(fs.text('index.html')).toContain('Muebles x:ldjson con historia');
+  });
+});
+
+/** Five distinguishable files with real JPEG and WebP signatures. */
+const ownPhoto = (tag: string) => Object.fromEntries(r.photoFiles.map((f) => [f, f.endsWith('.webp')
+  ? Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 '), Buffer.from(`${tag} ${f}`)])
+  : Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`${tag} ${f}`)])]));
+const expectPhoto = async (p: Record<string, Buffer>) => {
+  for (const f of r.photoFiles) expect((await fs.read(`images/${f}`)).equals(p[f]!)).toBe(true);
+};
+
+describe("the client's own cover photo", () => {
+  const own = (patch: (f: Facts) => void = () => undefined) => facts((f) => { f.photo = 'own'; patch(f); });
+
+  it('publishes it, keeps it through edits and template changes without the files, replaces it, and goes back to a stock photo', async () => {
+    const a = ownPhoto('a');
+    await svc.publish({ site, fs, facts: own(), ownPhoto: a });
+    await expectPhoto(a);
+    expect(fs.text('index.html')).toContain('images/hero.jpg"');
+    expect(store.rows.get(site.id)!.facts.photo).toBe('own');
+
+    expect((await svc.publish({ site, fs, facts: own((f) => (f.business.name = 'Otro nombre')) })).mode).toBe('update');
+    await expectPhoto(a);
+    await svc.publish({ site, fs, facts: own((f) => (f.template = 'servicios')) });
+    await expectPhoto(a);
+    // No photo named: like a stock photo, the last one stays.
+    await svc.publish({ site, fs, facts: facts() });
+    await expectPhoto(a);
+
+    const b = ownPhoto('b');
+    await svc.publish({ site, fs, facts: own(), ownPhoto: b });
+    await expectPhoto(b);
+
+    const stock = r.loadTemplate('general').photos[1]!.id;
+    await svc.publish({ site, fs, facts: facts((f) => (f.photo = stock)) });
+    expect((await fs.read('images/hero.jpg')).equals(readFileSync(new URL(`../vendor/site-templates/shared/photos/${stock}/hero.jpg`, import.meta.url)))).toBe(true);
+    // The own photo is gone from the site: asking for it again needs the files.
+    await expect(svc.publish({ site, fs, facts: own() })).rejects.toMatchObject({ code: 'photo_missing' });
+    expect((await svc.classify(site, fs)).kind).toBe('starter_unchanged');
+  });
+
+  it('refuses a first publish without the files before spending the draft, and leaves the site alone', async () => {
+    const before = livePaths();
+    await expect(svc.publish({ site, fs, facts: own() })).rejects.toMatchObject({ code: 'photo_missing' });
+    expect(provider.calls).toBe(0);
+    expect(livePaths()).toEqual(before);
+    expect((await svc.publish({ site, fs, facts: facts() })).mode).toBe('first');
+  });
+
+  it('refuses when the photo on the site was replaced by someone else', async () => {
+    await svc.publish({ site, fs, facts: own(), ownPhoto: ownPhoto('a') });
+    await fs.write('images/hero.jpg', ownPhoto('x')['hero.jpg']!);
+    await expect(svc.publish({ site, fs, facts: own() })).rejects.toMatchObject({ code: 'not_placeholder' });
+  });
+
+  it('checks the files of the request', () => {
+    const b64 = Object.fromEntries(Object.entries(ownPhoto('a')).map(([k, v]) => [k, v.toString('base64')]));
+    expect(checkOwnPhoto(r, own(), b64)).toEqual(ownPhoto('a'));
+    expect(checkOwnPhoto(r, own(), undefined)).toBeUndefined();
+    const { 'og.jpg': og, ...four } = b64;
+    const html = Buffer.from('<script>').toString('base64');
+    const big = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(OWN_PHOTO_MAX_BYTES)]).toString('base64');
+    for (const raw of [four, { ...b64, 'x.php': og }, { ...four, '../og.jpg': og }, { ...b64, 'og.jpg': html }, { ...b64, 'og.jpg': big }, { ...b64, 'og.jpg': 'no es base64' }, { ...b64, 'og.jpg': 5 }, [], 'x']) {
+      expect(() => checkOwnPhoto(r, own(), raw)).toThrow(StarterError);
+    }
+    expect(() => checkOwnPhoto(r, facts(), b64)).toThrow(/only with/);
   });
 });

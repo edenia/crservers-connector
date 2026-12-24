@@ -64,7 +64,7 @@
     "photo": {
       "type": "string",
       "pattern": "^[a-z0-9-]{1,40}$",
-      "description": "Hero photo id from shared/photos.json, one the template offers. Picked by the client in the wizard (pre-selected from the description). Missing or not offered by the template = the template's first photo."
+      "description": "Hero photo id from shared/photos.json, one the template offers. Picked by the client in the wizard (pre-selected from the description). \"own\" = the client's own photo, whose files are sent with the publish request. Missing or not offered by the template = the template's first photo."
     },
     "contact": {
       "type": "object",

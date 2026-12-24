@@ -47,15 +47,17 @@ Request: `{ "service_id": 123, "action": "publish" | "check", "client_id": "…"
 
 - **check** answers `{ "ok": true, "state": "placeholder" | "starter_unchanged" | "changed" | "unknown" }`, so the client area knows whether to show the wizard, "Cambiar plantilla / Editar datos", or neither.
 - **publish** refuses with `409 not_placeholder` unless the site holds only placeholder files or is unchanged since its starter release. It runs the AI draft once per service (`starter_drafts`), falls back to plain substitution, renders with this repo's renderer at a pinned tag, and publishes release "Sitio inicial / Starter site".
+- `photo_files` (publish, only with `facts.photo: "own"`): the client's cover photo as five base64 files, named like ours. Without them the connector keeps the own photo already on the site, and answers `409 photo_missing` when there is none.
 - Photo order: `facts.photo`, else the photo kept from the last starter publish, else the AI draft's pick (an enum of the template's ids), else `suggestPhoto`.
 - Publish answer: `{ "ok": true, "release_id": "…", "release_number": 1, "draft": "ai" | "plain", "languages": ["es"], "url": "https://<domain>/" }`.
-- Errors: `{ "ok": false, "error": "not_placeholder" | "bad_facts" | "bad_request" | "registration_failed" | "publish_failed" | "site_frozen" | "busy" | "replay", "detail": "…" }`.
+- Errors: `{ "ok": false, "error": "not_placeholder" | "bad_facts" | "bad_request" | "registration_failed" | "publish_failed" | "site_frozen" | "busy" | "photo_missing" | "replay", "detail": "…" }`.
 
 ## Photos
 
 Hero photos live in a shared catalog, `shared/photos.json` (id, kind, keywords, alt ES/EN, credit, source, licence) with the files in `shared/photos/<id>/`. Each template lists the ids it offers in `template.json` `photos` (first = default), about 6–10 per template, by kind of business.
 
-- **The client picks the photo** in the wizard (`facts.photo`), or uploads their own later with the assistant.
+- **The client picks the photo** in the wizard (`facts.photo`), uploads their own on the review page (`facts.photo: "own"`; no catalog photo may use that id), or changes it later with the assistant.
+- **Own photo:** `renderSite(…, { ownPhoto })` takes the five files. Its alt text is only "Photo of <business>", because nobody described it, and it becomes the `image` of the `ld+json` block; a stock photo never does.
 - **Pre-selection:** `suggestPhoto(template, facts)` matches the photo keywords against the business name and description; the AI draft may return `photo` (an id the template offers). Either way the client confirms. The photo changes no text.
 - Only the chosen photo is copied into the site's `images/`.
 - Sources: Unsplash (free licence, commercial use, no credit required; we still record photographer and link) and our own photo archive only where reuse on client sites is confirmed.

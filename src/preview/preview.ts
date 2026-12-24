@@ -149,24 +149,47 @@ export class PreviewService {
   private async proxyLive(req: Request, res: Response, t: PreviewTarget, prefix: string, lang: Lang, pathAndQuery: string): Promise<void> {
     let live: globalThis.Response;
     try {
-      live = await this.fetchLive(`https://${t.domain}${pathAndQuery}`, {
-        method: 'GET',
-        redirect: 'manual',
-        headers: { 'user-agent': 'CR Servers preview', accept: req.get('accept') ?? '*/*' },
-        signal: AbortSignal.timeout(LIVE_TIMEOUT_MS),
-      });
+      live = await this.fetchCanonical(t.domain, pathAndQuery, req.get('accept') ?? '*/*');
     } catch {
       return void res.status(502).type('text/plain').send('The live site did not respond.');
     }
     if (live.status >= 300 && live.status < 400) {
       const loc = live.headers.get('location') ?? '/';
-      return void res.redirect(302, rewriteUrl(loc, t.domain, prefix) ?? loc);
+      const to = rewriteUrl(loc, t.domain, prefix) ?? loc;
+      // The live site redirects this address to itself: passing that on would loop in the browser.
+      if (to === `${prefix}${pathAndQuery}`) return void res.status(502).type('text/plain').send('The live site redirects this address to itself.');
+      return void res.redirect(302, to);
     }
     if (live.status === 404) return void this.notFound(res, lang);
     if (Number(live.headers.get('content-length') ?? 0) > MAX_LIVE_BYTES) return void res.status(413).end();
     const body = Buffer.from(await live.arrayBuffer());
     if (body.length > MAX_LIVE_BYTES) return void res.status(413).end();
     this.send(req, res, t, prefix, lang, live.headers.get('content-type') ?? 'application/octet-stream', body, live.status);
+  }
+
+  /**
+   * Fetches a live path, following a redirect only when it leads to the same path on the site's other host
+   * (example.com to www.example.com). Both hosts map to one preview address, so sending that redirect
+   * to the browser would loop. Each host is tried once, always over HTTPS, and no other host is ever fetched.
+   */
+  private async fetchCanonical(domain: string, pathAndQuery: string, accept: string): Promise<globalThis.Response> {
+    const signal = AbortSignal.timeout(LIVE_TIMEOUT_MS);
+    const get = (host: string) =>
+      this.fetchLive(`https://${host}${pathAndQuery}`, { method: 'GET', redirect: 'manual', headers: { 'user-agent': 'CR Servers preview', accept }, signal });
+    const first = await get(domain);
+    const www = `www.${domain}`;
+    const loc = first.status >= 300 && first.status < 400 ? first.headers.get('location') : null;
+    if (!loc) return first;
+    const asked = new URL(`https://${domain}${pathAndQuery}`);
+    let to: URL;
+    try {
+      to = new URL(loc, asked);
+    } catch {
+      return first;
+    }
+    if (to.hostname !== www || to.port || to.pathname !== asked.pathname || to.search !== asked.search) return first;
+    await first.body?.cancel().catch(() => undefined);
+    return get(www);
   }
 
   private send(req: Request, res: Response, t: PreviewTarget, prefix: string, lang: Lang, type: string, body: Buffer, status: number): void {

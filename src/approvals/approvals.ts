@@ -98,6 +98,7 @@ const T = {
     conflictBody: 'Algunos archivos cambiaron en el sitio mientras tanto, así que no publicamos nada. Pídale a su asistente que rehaga el cambio.',
     failedTitle: 'No se pudo publicar',
     failedBody: 'No se cambió nada en su sitio. Intente de nuevo en unos minutos.',
+    accessBody: 'No se cambió nada en su sitio: el servidor rechazó nuestro acceso. Contacte a soporte para renovarlo.',
     partialBody: 'Se perdió la conexión con el servidor durante la publicación y algunos archivos pueden haber quedado con la versión nueva. La versión anterior está guardada: en unos minutos, pídale a su asistente que revierta la versión marcada como incompleta en el historial.',
     unrecordedBody: 'Se perdió la conexión durante la publicación y algunos archivos pueden haber quedado con la versión nueva. No pudimos guardar el historial: contacte a soporte.',
     otherSiteBody: 'No se cambió nada en su sitio: el borrador toca carpetas de otro sitio de este hosting (un subdominio). Pídale al asistente que las quite del borrador.',
@@ -127,6 +128,7 @@ const T = {
     conflictBody: 'Some files changed on the site in the meantime, so nothing was published. Ask your assistant to redo the change.',
     failedTitle: "Couldn't publish",
     failedBody: 'Nothing changed on your site. Please try again in a few minutes.',
+    accessBody: 'Nothing changed on your site: the server refused our access. Please contact support to renew it.',
     partialBody: 'The connection to the server was lost while publishing, and some files may already have the new version. The previous version is saved: in a few minutes, ask your assistant to revert the release marked incomplete in the history.',
     unrecordedBody: 'The connection was lost while publishing, and some files may already have the new version. We could not save the history: please contact support.',
     otherSiteBody: 'Nothing changed on your site: the draft touches folders that belong to another site in this hosting account (a subdomain). Ask the assistant to remove them from the draft.',
@@ -281,6 +283,7 @@ export class ApprovalService {
       if (e.code === 'conflict') return this.message(res, lang, 409, t.failedTitle, t.conflictBody);
       if (e.code === 'other_site') return this.message(res, lang, 409, t.failedTitle, t.otherSiteBody);
       console.error('approved publish failed', e.code, e.message);
+      if (e.code === 'login_refused') return this.message(res, lang, 502, t.failedTitle, t.accessBody);
       // A failed publish names files only when it could not put them back.
       return this.message(res, lang, 502, t.failedTitle, e.code === 'publish_unrecorded' ? t.unrecordedBody : e.code === 'publish_failed' && e.paths.length ? t.partialBody : t.failedBody);
     } finally {

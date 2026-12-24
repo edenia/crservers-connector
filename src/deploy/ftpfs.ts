@@ -1,5 +1,6 @@
 import { Readable, Writable } from 'node:stream';
-import { Client, FileType, type FileInfo } from 'basic-ftp';
+import { Client, FileType, FTPError, type FileInfo } from 'basic-ftp';
+import { ftpSlots, isUnavailable, unavailable, type FtpSlots, type SlotHolder } from './ftplimit.js';
 import { baseOf, dirOf, type SiteEntry, type SiteFs } from './sitefs.js';
 
 /**
@@ -23,30 +24,93 @@ export interface FtpSiteConfig {
 
 const abs = (path: string) => `/${path}`;
 
+/** Server answers that are about the connection, not the file: too busy, no data connection, transfer cut. */
+const CONNECTION_CODES = [421, 425, 426];
+
 export class FtpSiteFs implements SiteFs {
   private client: Client | null = null;
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly cfg: FtpSiteConfig) {}
+  /** Operations asked for and not finished (waiting ones included). */
+  private active = 0;
+  private idleSince = Date.now();
+  /** The place this connection holds on its server (ftplimit.ts), while it has one. */
+  private slot: SlotHolder | null = null;
+  private ended = false;
+
+  constructor(
+    private readonly cfg: FtpSiteConfig,
+    private readonly slots: FtpSlots = ftpSlots,
+  ) {}
 
   /** basic-ftp is strictly sequential per connection; serialize every operation. */
   private run<T>(fn: (c: Client) => Promise<T>): Promise<T> {
-    const next = this.queue.catch(() => undefined).then(async () => fn(await this.connect()));
+    // After close() nobody would close a new connection, so none is opened.
+    if (this.ended) return Promise.reject(new Error('the site connection is closed'));
+    this.active++;
+    const next = this.queue
+      .catch(() => undefined)
+      .then(async () => {
+        const c = await this.connect();
+        try {
+          return await fn(c);
+        } catch (e) {
+          // The connection broke during the operation: that says nothing about the file.
+          if (!isUnavailable(e) && (c.closed || (e instanceof FTPError && CONNECTION_CODES.includes(e.code)))) throw unavailable(e);
+          throw e;
+        }
+      })
+      .finally(() => {
+        this.active--;
+        this.idleSince = Date.now();
+      });
     this.queue = next.catch(() => undefined);
     return next;
   }
 
+  private get hostKey(): string {
+    return `${this.cfg.host}:${this.cfg.port ?? 21}`;
+  }
+
+  private async takeSlot(): Promise<void> {
+    const slot: SlotHolder = {
+      idleMs: () => (this.active || this.slot !== slot ? 0 : Date.now() - this.idleSince),
+      yieldSlot: () => this.disconnect(),
+    };
+    await this.slots.acquire(this.hostKey, slot);
+    this.slot = slot;
+  }
+
+  /**
+   * Closes the connection and frees its place. The server notices a few milliseconds later, so for that moment it
+   * can count slightly more sessions than the limit; MAX_FTP_PER_HOST leaves ample room for that.
+   */
+  private disconnect(c: Client | null = this.client): void {
+    c?.close();
+    this.client = null;
+    if (this.slot) this.slots.release(this.hostKey, this.slot);
+    this.slot = null;
+  }
+
   private async connect(): Promise<Client> {
     if (this.client && !this.client.closed) return this.client;
+    if (!this.slot) await this.takeSlot();
     const c = new Client(this.cfg.timeoutMs ?? 30_000);
-    await c.access({
-      host: this.cfg.host,
-      port: this.cfg.port ?? 21,
-      user: this.cfg.user,
-      password: this.cfg.password,
-      secure: this.cfg.secure,
-      secureOptions: this.cfg.secure ? { servername: this.cfg.host, rejectUnauthorized: !this.cfg.allowSelfSigned } : undefined,
-    });
+    try {
+      await c.access({
+        host: this.cfg.host,
+        port: this.cfg.port ?? 21,
+        user: this.cfg.user,
+        password: this.cfg.password,
+        secure: this.cfg.secure,
+        secureOptions: this.cfg.secure ? { servername: this.cfg.host, rejectUnauthorized: !this.cfg.allowSelfSigned } : undefined,
+      });
+    } catch (e) {
+      // A refused login (stale password, TLS failure) leaves the socket open on the server until its own timeout;
+      // on a shared hosting server those idle sessions count against the limit for every site (incident 2026-12-23).
+      this.disconnect(c);
+      throw unavailable(e);
+    }
     this.client = c;
     return c;
   }
@@ -88,11 +152,27 @@ export class FtpSiteFs implements SiteFs {
     let entries: SiteEntry[];
     try {
       entries = await this.list(parent);
-    } catch {
-      return null; // parent directory doesn't exist
+    } catch (e) {
+      // Only a folder that doesn't exist means "no such file". A failed connection must never read as one: an
+      // assistant would recreate the file, and a publish would record that there was nothing to restore.
+      if (await this.folderMissing(parent, e)) return null;
+      throw e;
     }
     const e = entries.find((x) => x.path === path);
     return e && e.type === 'file' ? e : null;
+  }
+
+  /** Whether listing `dir` failed because the folder isn't there: the server says so, or its parent lists without it. */
+  private async folderMissing(dir: string, e: unknown): Promise<boolean> {
+    if (isUnavailable(e) || !dir) return false;
+    if (e instanceof FTPError && e.code === 550) return true;
+    const parent = dirOf(dir);
+    try {
+      return !(await this.list(parent)).some((x) => x.path === dir && x.type === 'dir');
+    } catch (up) {
+      if (isUnavailable(up)) throw up;
+      return this.folderMissing(parent, up);
+    }
   }
 
   read(path: string): Promise<Buffer> {
@@ -142,9 +222,9 @@ export class FtpSiteFs implements SiteFs {
   }
 
   async close(): Promise<void> {
+    this.ended = true;
     await this.queue.catch(() => undefined);
-    this.client?.close();
-    this.client = null;
+    this.disconnect();
   }
 
   /** For logs: the file name only, never credentials. */

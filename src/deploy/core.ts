@@ -20,7 +20,9 @@ export type DeployErrorCode =
   | 'drift'
   | 'not_revertible'
   | 'publish_failed'
-  | 'other_site';
+  | 'other_site'
+  /** The site's server could not be reached (ftplimit.ts): nothing is known about its files. */
+  | 'unavailable';
 
 export class DeployError extends Error {
   constructor(
@@ -256,8 +258,13 @@ export class DeployCore {
     const d = await this.getDraft(draftId, siteId);
     const change: DraftChange = { v: d.version + 1, at: this.now().toISOString(), by };
     const results: { path: string; ok: boolean; error?: string }[] = [];
+    let down: string | undefined;
     for (const f of files) {
       let path = f.path;
+      if (down) {
+        results.push({ path, ok: false, error: down });
+        continue;
+      }
       try {
         path = normalizeSitePath(f.path);
         assertWritable(path);
@@ -273,7 +280,9 @@ export class DeployCore {
         d.changes.set(path, change);
         results.push({ path, ok: true });
       } catch (e) {
-        results.push({ path, ok: false, error: (e as Error).message });
+        // The server can't be reached: the remaining files would only wait for it again.
+        if (e instanceof DeployError && e.code === 'unavailable') down = e.message;
+        results.push({ path, ok: false, error: down ?? (e as Error).message });
       }
     }
     if (results.some((r) => r.ok)) d.version++;
@@ -289,8 +298,13 @@ export class DeployCore {
     const d = await this.getDraft(draftId, siteId);
     const change: DraftChange = { v: d.version + 1, at: this.now().toISOString(), by };
     const results: { path: string; ok: boolean; error?: string }[] = [];
+    let down: string | undefined;
     for (const raw of paths) {
       let path = raw;
+      if (down) {
+        results.push({ path, ok: false, error: down });
+        continue;
+      }
       try {
         path = normalizeSitePath(raw);
         assertWritable(path);
@@ -304,7 +318,9 @@ export class DeployCore {
         d.changes.set(path, existsLive ? change : { ...change, gone: true });
         results.push({ path, ok: true });
       } catch (e) {
-        results.push({ path, ok: false, error: (e as Error).message });
+        // The server can't be reached: the remaining files would only wait for it again.
+        if (e instanceof DeployError && e.code === 'unavailable') down = e.message;
+        results.push({ path, ok: false, error: down ?? (e as Error).message });
       }
     }
     if (results.some((r) => r.ok)) d.version++;

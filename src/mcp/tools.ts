@@ -4,6 +4,7 @@ import type { SupportLog } from '../db/support.js';
 import { McpServer, type AuthInfo, type CallToolResult, type ListToolsResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { BY_ASSISTANT, BY_SERVER, BY_UPLOAD_LINK, DeployCore, DeployError, READ_TEXT_LIMIT, sha256, stalePreviewMessage } from '../deploy/core.js';
+import { isUnavailable } from '../deploy/ftplimit.js';
 import { ImportError, assertMediaMatches, fetchPublicUrl, type UrlFetcher } from '../deploy/fetchurl.js';
 import { MB, PathError, SITE_GUIDE_MAX_BYTES, assertWritable, isSecretPath, isTextPath, maxFileBytes, normalizeSiteDir, normalizeSitePath } from '../deploy/paths.js';
 import { HOME_PAGES, isSkeletonPath } from '../deploy/skeleton.js';
@@ -188,6 +189,7 @@ const ERROR_TEXT: Record<string, string> = {
   publish_failed: 'La publicación falló. / Publish failed.',
   limit: 'Límite alcanzado. / Limit reached.',
   invalid: 'Solicitud no válida. / Invalid request.',
+  unavailable: 'No se pudo conectar con el servidor del sitio; esto no dice nada sobre si el archivo existe. Intente de nuevo en un minuto. / Could not connect to the site\'s server; this says nothing about whether the file exists. Try again in a minute.',
   other_site: 'Estos archivos están en carpetas de otro sitio de este hosting (un subdominio); quítelos del borrador o use ese sitio. / These files are in folders that belong to another site in this hosting account (a subdomain); remove them from the draft or use that site.',
 };
 
@@ -235,6 +237,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
     } catch (e) {
       const ref = (trace.ref = newRef());
       const failRef = (message: string, data?: Record<string, unknown>) => fail(`${message} (ref: ${ref})`, data);
+      if (isUnavailable(e)) console.error(`site server unreachable ref=${ref}`, ((e as Error).cause as Error | undefined)?.message);
       if (e instanceof DeployError) return failRef(`${ERROR_TEXT[e.code] ?? e.code} ${e.message}`, e.paths.length ? { paths: e.paths } : {});
       if (e instanceof LayoutUnavailable) return failRef(LAYOUT_UNAVAILABLE);
       if (e instanceof PathError) return failRef(`${e.message}: ${e.path}.${pathHelp(e.path)}`);

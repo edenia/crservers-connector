@@ -1,3 +1,4 @@
+import { isUnavailable } from './ftplimit.js';
 import { SITE_GUIDE, SITE_GUIDE_MAX_BYTES } from './paths.js';
 import type { SiteFs } from './sitefs.js';
 
@@ -30,7 +31,9 @@ export async function readSiteGuide(fs: SiteFs): Promise<SiteGuide | null> {
     if (truncated) text = text.replace(/�+$/, '');
     if (!text.trim()) return null;
     return { text, updatedAt: isoTime(st.modified), truncated };
-  } catch {
+  } catch (e) {
+    // "No guide" must be true: the assistant would otherwise ignore the owner's rules, or write a new guide.
+    if (isUnavailable(e)) throw e;
     return null;
   }
 }

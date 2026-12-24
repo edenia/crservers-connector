@@ -151,6 +151,7 @@ function urls(facts, lang, strings, ctx) {
   const msg = (strings.whatsapp_message ?? '').replace('{business.name}', facts.business.name);
   const base = facts.business.domain ? `https://${facts.business.domain}` : '';
   return {
+    base,
     whatsapp: c.whatsapp ? `https://wa.me/${digits(c.whatsapp)}?text=${encodeURIComponent(msg)}` : '',
     tel: c.phone ? `tel:${c.phone}` : c.whatsapp ? `tel:${c.whatsapp}` : '',
     mailto: c.email ? `mailto:${c.email}` : '',
@@ -178,6 +179,26 @@ function hoursBlock(facts, strings) {
   return `<dl class="hours__list">${rows.join('')}</dl>`;
 }
 
+/** "Lunes a viernes 08:00–17:00; sábado 08:00–12:00; domingo cerrado": days in a row with the same hours together. */
+function hoursText(facts, strings, lang) {
+  const day = (d, first) => (lang === 'es' && !first ? strings[`day_${d}`].toLowerCase() : strings[`day_${d}`]);
+  const groups = [];
+  for (const d of DAY_ORDER) {
+    const text = facts.hours.filter((h) => h.days.includes(d)).map((h) => `${h.open}–${h.close}`).join(', ') || strings.closed.toLowerCase();
+    const last = groups.at(-1);
+    if (last?.text === text) last.to = d;
+    else groups.push({ from: d, to: d, text });
+  }
+  return groups.map((g, i) => `${day(g.from, i === 0)}${g.to === g.from ? '' : ` ${strings.llms_to} ${day(g.to)}`} ${g.text}`).join('; ');
+}
+
+/** Tab icon: the business's initial on the site's colour. */
+function favicon(facts) {
+  const c = /[\p{L}\p{N}]/u.exec(facts.business.name.normalize('NFC'))?.[0] ?? '•';
+  const initial = [...c.toUpperCase()].length === 1 ? c.toUpperCase() : c; // "ß" has a two-letter upper case
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="10" fill="#0f5c4d"/><text x="24" y="34" text-anchor="middle" font-family="system-ui,sans-serif" font-size="28" font-weight="700" fill="#fff">${escapeHtml(initial)}</text></svg>\n`;
+}
+
 const SOCIAL_LABEL = { instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok', youtube: 'YouTube', linkedin: 'LinkedIn', x: 'X' };
 
 function socialBlock(facts) {
@@ -187,15 +208,17 @@ function socialBlock(facts) {
 }
 
 /** schema.org data from confirmed facts only. */
-function ldJson(tpl, facts, lang, slots, u) {
+function ldJson(tpl, facts, slots, u) {
   const loc = facts.location ?? {};
   const c = facts.contact ?? {};
   const data = {
     '@context': 'https://schema.org',
     '@type': tpl.manifest.schema_type,
+    // One id and one address in both languages: it is the same business. No image: the hero is a stock photo.
+    ...(u.base ? { '@id': `${u.base}/#business` } : {}),
     name: facts.business.name,
     ...(slots['about.body'] || facts.business.description ? { description: slots['about.body'] ?? facts.business.description } : {}),
-    ...(u.canonical.startsWith('https://') ? { url: u.canonical, image: u.og_image } : {}),
+    ...(u.base ? { url: `${u.base}/` } : {}),
     ...(c.phone || c.whatsapp ? { telephone: c.phone ?? c.whatsapp } : {}),
     ...(c.email ? { email: c.email } : {}),
     ...(loc.address || loc.area
@@ -213,7 +236,6 @@ function ldJson(tpl, facts, lang, slots, u) {
         }
       : {}),
     ...(facts.social?.length ? { sameAs: facts.social.map((s) => s.url) } : {}),
-    inLanguage: lang === 'es' ? 'es-CR' : 'en',
   };
   // </script> can't appear inside the JSON: escape "<".
   // Braces inside values are written as \u007b / \u007d so customer text can't look like template syntax.
@@ -249,6 +271,19 @@ function condition(cond, facts, extra = {}) {
   return neg ? !v : v;
 }
 
+/**
+ * The items in the page's language. With two languages the draft may give them translated (same order, names
+ * and texts only; prices always come from the facts).
+ */
+function pageItems(facts, given) {
+  const tr = Array.isArray(given) ? given : [];
+  return (facts.items ?? []).map((it, i) => ({
+    ...it,
+    ...(typeof tr[i]?.name === 'string' && tr[i].name.trim() ? { name: tr[i].name.trim().slice(0, 80) } : {}),
+    ...(typeof tr[i]?.text === 'string' && tr[i].text.trim() ? { text: tr[i].text.trim().slice(0, 300) } : {}),
+  }));
+}
+
 /** One page in one language. */
 export function renderPage(tpl, facts, lang, slots, ctx) {
   const strings = tpl.strings[lang];
@@ -265,14 +300,7 @@ export function renderPage(tpl, facts, lang, slots, ctx) {
 
   // Items: real ones, or one sample (its section is hidden then).
   html = html.replace(/<!--crs:each items-->([\s\S]*?)<!--crs:end-->/g, (_, block) => {
-    // With two languages the draft may give the items in this page's language (same order, names and
-    // texts only; prices always come from the facts).
-    const tr = Array.isArray(ctx.items) ? ctx.items : [];
-    const real = (facts.items ?? []).map((it, i) => ({
-      ...it,
-      ...(typeof tr[i]?.name === 'string' && tr[i].name.trim() ? { name: tr[i].name.trim().slice(0, 80) } : {}),
-      ...(typeof tr[i]?.text === 'string' && tr[i].text.trim() ? { text: tr[i].text.trim().slice(0, 300) } : {}),
-    }));
+    const real = pageItems(facts, ctx.items);
     const list = real.length ? real : [{ name: strings['sample.item.name'] ?? '', text: strings['sample.item.text'] ?? '', _sample: true }];
     return list
       .map((it) =>
@@ -323,7 +351,7 @@ export function renderPage(tpl, facts, lang, slots, ctx) {
       case 'hidden':
         return hidden.has(arg) ? ' hidden' : '';
       case 'x':
-        if (arg === 'ldjson') return ldJson(tpl, facts, lang, slots, u);
+        if (arg === 'ldjson') return ldJson(tpl, facts, slots, u);
         if (arg === 'hreflang') return hreflang(facts, u, ctx);
         if (arg === 'hours') return hoursBlock(facts, strings);
         if (arg === 'hours_json') return escapeHtml(JSON.stringify(facts.hours ?? []));
@@ -391,7 +419,7 @@ export function renderSite(name, facts, given = {}, { year = new Date().getFullY
   files.set(
     '404.html',
     Buffer.from(
-      `<!doctype html>\n<html lang="${main === 'es' ? 'es-CR' : 'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(s.not_found_title)} · ${escapeHtml(facts.business.name)}</title><link rel="stylesheet" href="/assets/site.css"></head><body class="notfound"><main class="wrap"><h1>${escapeHtml(s.not_found_title)}</h1><p><a class="btn" href="/">${escapeHtml(s.not_found_back)}</a></p></main></body></html>\n`,
+      `<!doctype html>\n<html lang="${main === 'es' ? 'es-CR' : 'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(s.not_found_title)} · ${escapeHtml(facts.business.name)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/assets/site.css"></head><body class="notfound"><main class="wrap"><h1>${escapeHtml(s.not_found_title)}</h1><p><a class="btn" href="/">${escapeHtml(s.not_found_back)}</a></p></main></body></html>\n`,
     ),
   );
   files.set('robots.txt', Buffer.from(`User-agent: *\nAllow: /\n${base ? `Sitemap: ${base}/sitemap.xml\n` : ''}`));
@@ -399,7 +427,8 @@ export function renderSite(name, facts, given = {}, { year = new Date().getFullY
     const locs = facts.languages.map((l) => `  <url><loc>${escapeHtml(`${base}/${l === main ? '' : `${l}/`}`)}</loc></url>`).join('\n');
     files.set('sitemap.xml', Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${locs}\n</urlset>\n`));
   }
-  files.set('llms.txt', Buffer.from(llms(facts, slotsByLang, tpl, base)));
+  files.set('favicon.svg', Buffer.from(favicon(facts)));
+  files.set('llms.txt', Buffer.from(llms(facts, slotsByLang, tpl, base, given[main]?.items)));
   files.set('.htcrservers-guide.md', Buffer.from(guide(tpl, facts)));
 
   for (const src of [join(root, 'shared', 'assets'), join(tpl.dir, 'assets')]) {
@@ -411,23 +440,34 @@ export function renderSite(name, facts, given = {}, { year = new Date().getFullY
   return files;
 }
 
-function llms(facts, slotsByLang, tpl, base) {
+const oneLine = (s) => s.replace(/\s+/g, ' ').trim();
+
+function llms(facts, slotsByLang, tpl, base, givenItems) {
   const main = facts.languages[0];
   const sl = slotsByLang[main];
   const c = facts.contact ?? {};
   const loc = facts.location ?? {};
-  const lines = [`# ${facts.business.name}`, ''];
-  const summary = sl['hero.lead'] ?? facts.business.description;
+  const lines = [`# ${oneLine(facts.business.name)}`, ''];
+  const summary = oneLine(sl['hero.lead'] ?? facts.business.description ?? '');
+  const about = oneLine(sl['about.body'] ?? '');
   if (summary) lines.push(`> ${summary}`, '');
-  if (sl['about.body']) lines.push(sl['about.body'], '');
+  if (about && about !== summary) lines.push(about, '');
   const s = tpl.strings[main];
   const facts_ = [];
-  if (loc.address || loc.area) facts_.push(`- ${s.llms_location}: ${[loc.address, loc.area].filter(Boolean).join(', ')}, Costa Rica`);
+  if (loc.address || loc.area) facts_.push(`- ${s.llms_location}: ${oneLine([loc.address, loc.area].filter(Boolean).join(', '))}, Costa Rica`);
+  if (facts.hours?.length) facts_.push(`- ${s.hours_title}: ${hoursText(facts, s, main)}`);
   if (c.whatsapp) facts_.push(`- WhatsApp: ${prettyPhone(c.whatsapp)}`);
   if (c.phone) facts_.push(`- ${s.llms_phone}: ${prettyPhone(c.phone)}`);
   if (c.email) facts_.push(`- ${s.llms_email}: ${c.email}`);
   for (const so of facts.social ?? []) facts_.push(`- ${SOCIAL_LABEL[so.network]}: ${so.url}`);
   if (facts_.length) lines.push(...facts_, '');
+  const items = pageItems(facts, givenItems);
+  if (items.length) {
+    const sec = tpl.manifest.sections.find((x) => x.needs?.includes('items'));
+    lines.push(`## ${s[`nav_${sec.id}`]}`, '');
+    for (const it of items) lines.push(`- ${oneLine(it.name)}${it.price?.trim() ? ` (${oneLine(it.price)})` : ''}${it.text?.trim() ? `: ${oneLine(it.text)}` : ''}`);
+    lines.push('');
+  }
   if (base) lines.push(`- ${s.llms_site}: ${base}/`, ...(facts.languages[1] ? [`- ${tpl.strings[facts.languages[1]].language_name}: ${base}/${facts.languages[1]}/`] : []));
   return lines.join('\n').trim() + '\n';
 }

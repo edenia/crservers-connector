@@ -362,7 +362,9 @@ describe('publish and undo when the server refuses mid-way', () => {
     const d = await ready(core, fs);
     const down = () => Promise.reject(new Error('database down'));
     const spies = [vi.spyOn(releases, 'add').mockImplementation(down), vi.spyOn(blobs, 'get').mockImplementation(down)];
-    await expect(core.publish(d.id, 's', fs, 'test')).rejects.toMatchObject({ code: 'publish_failed', paths: [], message: expect.stringContaining('rolled back') });
+    const err = await core.publish(d.id, 's', fs, 'test').catch((e: DeployError) => e);
+    expect(err).toMatchObject({ code: 'publish_failed', paths: [], message: expect.stringContaining('rolled back') });
+    expect((err as DeployError).message).not.toContain('database down'); // for the log only
     expect([live('index.html'), live('old.html'), live('new.html')]).toEqual(['v1', 'old', null]);
     for (const s of spies) s.mockRestore();
     // Only the clean-up of old releases fails: the publish is done and says so.

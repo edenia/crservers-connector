@@ -8,10 +8,13 @@ import { DeployError } from './core.js';
  * A hosting server's firewall blocks an address after a few refused logins (10 in an hour on our nodes), for every
  * site and every port. The connector reaches all sites from one address, so one site's outdated password could cut
  * off all of them. After a refusal the same login is not tried again until its password changes, or for
- * LOGIN_RETRY_MS (a suspended account comes back with the same password). A login that hasn't worked yet in this
- * process is tried by one call at a time; the others wait for its result.
+ * LOGIN_RETRY_MS (a suspended account comes back with the same password), or until the client area says the service
+ * is active again. A login that hasn't worked in the last LOGIN_TRUST_MS is tried by one call at a time; the others
+ * wait for its result.
  */
 export const LOGIN_RETRY_MS = 3_600_000;
+/** How long a login that worked is trusted: after that, parallel calls share one attempt again. */
+export const LOGIN_TRUST_MS = 60_000;
 
 export const LOGIN_REFUSED_TEXT = 'The site\'s server refused the connector\'s login. Trying again does not help: contact support to renew this site\'s access';
 
@@ -26,7 +29,7 @@ function isRefusal(e: unknown): boolean {
   return e instanceof FTPError && e.code === 530 && !/maximum|too many|connections/i.test(e.message);
 }
 
-type State = { is: 'works' } | { is: 'refused'; at: number } | { is: 'trying'; result: Promise<unknown> };
+type State = { is: 'works'; at: number } | { is: 'refused'; at: number } | { is: 'trying'; result: Promise<unknown> };
 
 export class FtpLogins {
   private readonly logins = new Map<string, State>();
@@ -39,6 +42,11 @@ export class FtpLogins {
   /** One entry per server, user and password: a renewed password starts afresh. */
   static id(host: string, user: string, password: string): string {
     return `${host} ${user} ${createHash('sha256').update(password).digest('hex')}`;
+  }
+
+  /** The account is back (unsuspended): its refused logins may be tried again. */
+  forget(host: string, user: string): void {
+    for (const [id, s] of this.logins) if (s.is === 'refused' && id.startsWith(`${host} ${user} `)) this.logins.delete(id);
   }
 
   /** Throws when the server refused this login recently. */
@@ -55,7 +63,8 @@ export class FtpLogins {
       if (failure !== undefined) throw failure;
     }
     this.check(id);
-    if (this.logins.get(id)?.is === 'works') return this.attempt(id, attempt);
+    const known = this.logins.get(id);
+    if (known?.is === 'works' && this.now() - known.at < LOGIN_TRUST_MS) return this.attempt(id, attempt);
     const run = this.attempt(id, attempt);
     this.logins.set(id, { is: 'trying', result: run.then(() => undefined, (e: unknown) => e) });
     return run;
@@ -64,7 +73,7 @@ export class FtpLogins {
   private async attempt(id: string, attempt: () => Promise<unknown>): Promise<void> {
     try {
       await attempt();
-      this.logins.set(id, { is: 'works' });
+      this.logins.set(id, { is: 'works', at: this.now() });
     } catch (e) {
       if (isRefusal(e)) {
         this.logins.set(id, { is: 'refused', at: this.now() });

@@ -112,6 +112,24 @@ describe('refused FTP logins', () => {
     expect(refused).toBe(1);
   });
 
+  it('30 parallel reads after a password that worked is changed: one attempt', async () => {
+    let now = 0;
+    const logins = new FtpLogins(undefined, () => now);
+    expect(await read(logins, 'new')).toBe('v1');
+    now = 60_000;
+    good = 'changed';
+    const got = await Promise.allSettled(Array.from({ length: 30 }, () => read(logins, 'new')));
+    expect(got.every((r) => r.status === 'rejected' && r.reason.code === 'login_refused')).toBe(true);
+    expect(refused).toBe(1);
+  });
+
+  it('an account that no longer exists counts as refused, whatever the wording', async () => {
+    answer = 'no such user found';
+    const logins = new FtpLogins();
+    for (let i = 0; i < 3; i++) await expect(read(logins)).rejects.toMatchObject(loginRefused);
+    expect(refused).toBe(1);
+  });
+
   it('too many sessions, or no answer, is not a refused login: the next call tries again', async () => {
     const logins = new FtpLogins();
     const id = FtpLogins.id('h', 'u', 'p');

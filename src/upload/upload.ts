@@ -332,7 +332,7 @@ export class UploadService {
         if ((e as { type?: string }).type === 'entity.too.large') return void res.status(413).json({ ok: false, error: 'File too large' });
         const code = (e as { code?: string }).code;
         if (code === 'not_found' || code === 'expired') return void res.status(404).json({ ok: false, error: 'The draft is gone; start a new one' });
-        if (code === 'login_refused') return void res.status(503).json({ ok: false, error: (e as Error).message });
+        if (code === 'login_refused') return void res.status(424).json({ ok: false, error: (e as Error).message }); // not 503: trying again doesn't help
         if (code === 'unavailable') return void res.status(503).set('retry-after', '60').json({ ok: false, error: (e as Error).message });
         if (code === 'limit') return void res.status(413).json({ ok: false, error: (e as Error).message });
         throw e;
@@ -385,6 +385,7 @@ const T = {
       404: 'el enlace venció; pídale uno nuevo a su asistente',
       413: 'el archivo es demasiado grande (máximo 25 MB; video, 100 MB)',
       415: 'este tipo de archivo no se acepta (solo imágenes, video, audio, fuentes y PDF)',
+      424: 'el servidor del sitio rechazó nuestro acceso; contacte a soporte para renovarlo',
       429: 'este enlace ya recibió todos los archivos que admite; pídale uno nuevo a su asistente',
       0: 'intente de nuevo',
       photo: 'este dispositivo no pudo preparar la foto; pruebe desde otro dispositivo o con una foto más pequeña',
@@ -409,6 +410,7 @@ const T = {
       404: 'the link expired; ask your assistant for a new one',
       413: 'the file is too large (25 MB at most; video, 100 MB)',
       415: 'this kind of file is not accepted (only images, video, audio, fonts and PDF)',
+      424: 'the site\'s server refused our access; contact support to renew it',
       429: 'this link has taken all the files it can; ask your assistant for a new one',
       0: 'please try again',
       photo: 'this device could not prepare the photo; try another device or a smaller photo',

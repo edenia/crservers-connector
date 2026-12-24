@@ -2,16 +2,19 @@ import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { clientAreaEvents } from '../src/auth/events.js';
 import { b64url, hmac } from '../src/crypto.js';
+import { FtpLogins } from '../src/deploy/ftplogins.js';
+import { FTPError } from 'basic-ftp';
 
 /** Which lifecycle events forget the starter data, and which of them release the service's one AI draft. */
 const KEY = randomBytes(32);
 
-async function send(event: string, calls: { serviceId: number; releaseDraft: boolean }[]) {
+async function send(event: string, calls: { serviceId: number; releaseDraft: boolean }[], logins = new FtpLogins()) {
   const handler = clientAreaEvents({
     pool: { query: async () => ({ rowCount: 1, rows: [] }) } as never,
-    sites: { byService: async () => [], setStatus: async () => [] } as never,
+    sites: { byService: async () => [], setStatus: async () => [], ftpUsers: async () => [{ host: 'h:21', user: 'u' }] } as never,
     provider: { revokeSite: async () => 0 },
     reqKey: KEY,
+    logins,
     forgetStarter: async (serviceId, opts) => void calls.push({ serviceId, ...opts }),
   });
   const body = Buffer.from(JSON.stringify({ at: Math.floor(Date.now() / 1000), nonce: randomBytes(8).toString('hex'), event, service_id: 42 }));
@@ -30,6 +33,17 @@ describe('lifecycle events and the starter draft', () => {
       { serviceId: 42, releaseDraft: false },
       { serviceId: 42, releaseDraft: true },
     ]);
+  });
+
+  it('unsuspend lets a login refused during the suspension be tried again; suspend does not', async () => {
+    const logins = new FtpLogins();
+    const [mine, other] = [FtpLogins.id('h:21', 'u', 'p'), FtpLogins.id('h:21', 'u2', 'p')];
+    for (const id of [mine, other]) await logins.login(id, () => Promise.reject(new FTPError({ code: 530, message: '530 Login incorrect.' }))).catch(() => undefined);
+    await send('suspend', [], logins);
+    expect(() => logins.check(mine)).toThrow(/contact support/);
+    await send('unsuspend', [], logins);
+    expect(() => logins.check(mine)).not.toThrow();
+    expect(() => logins.check(other)).toThrow(/contact support/);
   });
 
   it('suspend and unsuspend forget nothing', async () => {

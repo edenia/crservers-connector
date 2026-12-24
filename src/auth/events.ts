@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import type { Pool } from 'pg';
+import { ftpLogins, type FtpLogins } from '../deploy/ftplogins.js';
 import type { SiteRepo } from '../sites.js';
 import type { ConnectorOAuthProvider } from './provider.js';
 import { verifyEvent } from './sitesetup.js';
@@ -14,7 +15,7 @@ import { verifyEvent } from './sitesetup.js';
  * - revoke: the service changed owner; its sites are taken out of every connection.
  * terminate and revoke also drop the stored starter-site facts and draft texts (src/starter/site.ts).
  */
-export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pick<ConnectorOAuthProvider, 'revokeSite'>; reqKey: Buffer; forgetStarter?: (serviceId: number, opts: { releaseDraft: boolean }) => Promise<void> }) {
+export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pick<ConnectorOAuthProvider, 'revokeSite'>; reqKey: Buffer; logins?: FtpLogins; forgetStarter?: (serviceId: number, opts: { releaseDraft: boolean }) => Promise<void> }) {
   return async (req: Request, res: Response): Promise<void> => {
     const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     const ev = verifyEvent(d.reqKey, body, req.get('x-crs-signature') ?? '');
@@ -26,7 +27,11 @@ export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pic
     const sites = await d.sites.byService(ev.serviceId);
     let revoked = 0;
     if (ev.event === 'suspend' || ev.event === 'terminate') await d.sites.setStatus(ev.serviceId, 'frozen');
-    if (ev.event === 'unsuspend') await d.sites.setStatus(ev.serviceId, 'active');
+    if (ev.event === 'unsuspend') {
+      await d.sites.setStatus(ev.serviceId, 'active');
+      // The same password works again: a login refused while suspended must not keep the site locked out.
+      for (const x of await d.sites.ftpUsers(ev.serviceId)) (d.logins ?? ftpLogins).forget(x.host, x.user);
+    }
     if (ev.event === 'terminate' || ev.event === 'revoke') for (const site of sites) revoked += await d.provider.revokeSite(site.id);
     // Starter-site facts and draft texts are kept only while the service lives (or stays with its owner).
     // A failure here must not fail the event (its nonce is already spent): logged, the rows stay until a retry by hand.

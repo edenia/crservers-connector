@@ -5,6 +5,7 @@ import { McpServer, type AuthInfo, type CallToolResult, type ListToolsResult } f
 import { z } from 'zod';
 import { BY_ASSISTANT, BY_SERVER, BY_UPLOAD_LINK, DeployCore, DeployError, READ_TEXT_LIMIT, sha256, stalePreviewMessage } from '../deploy/core.js';
 import { isUnavailable } from '../deploy/ftplimit.js';
+import type { Release } from '../deploy/stores.js';
 import { ImportError, assertMediaMatches, fetchPublicUrl, type UrlFetcher } from '../deploy/fetchurl.js';
 import { MB, PathError, SITE_GUIDE_MAX_BYTES, assertWritable, isSecretPath, isTextPath, maxFileBytes, normalizeSiteDir, normalizeSitePath } from '../deploy/paths.js';
 import { HOME_PAGES, isSkeletonPath } from '../deploy/skeleton.js';
@@ -201,6 +202,11 @@ const UPLOAD_HOW_TO =
 
 const LAYOUT_UNAVAILABLE = 'No se pudo confirmar la estructura del hosting; no se cambió nada. Intente de nuevo en unos minutos. / Could not confirm the hosting layout; nothing changed. Try again in a few minutes.';
 
+/** Marks a publish or revert that lost its connection half-way, so nobody takes it for a finished one. */
+function incomplete(r: Release): { incomplete?: true } {
+  return r.files.some((f) => f.unconfirmed) ? { incomplete: true } : {};
+}
+
 export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {}): McpServer {
   const server = new McpServer({ name: 'crservers', title: 'CR Servers', version: '0.1.0' }, { instructions: INSTRUCTIONS });
   const extra = (auth.extra ?? {}) as { grantId?: string; siteIds?: string[]; permission?: 'preview' | 'publish' };
@@ -305,7 +311,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
         ...(marker ? { deployed_from_github: { ...deployedFrom(marker), help: help('deploy_from_github') } } : {}),
         ...(form ? { managed_components: { contact_form: contactFormInfo(form) } } : {}),
         site_guide: siteGuideInfo(guide),
-        latest_release: latest ? { release: latest.number, when: latest.createdAt, cause: latest.cause } : null,
+        latest_release: latest ? { release: latest.number, when: latest.createdAt, cause: latest.cause, ...incomplete(latest) } : null,
         help: helpInfo(),
       });
     })(),
@@ -672,7 +678,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
     run({ site: a.site }, async ({ site }) => {
       const rels = await deps.core.listReleases(site.id);
       return ok(`${rels.length} versiones en el historial. / ${rels.length} releases.`, {
-        releases: rels.map((r) => ({ release: r.number, when: r.createdAt, cause: r.cause, files_changed: r.files.length, files: r.files.slice(0, 20).map((f) => f.path) })),
+        releases: rels.map((r) => ({ release: r.number, when: r.createdAt, cause: r.cause, ...incomplete(r), files_changed: r.files.length, files: r.files.slice(0, 20).map((f) => f.path) })),
       });
     })(),
   );

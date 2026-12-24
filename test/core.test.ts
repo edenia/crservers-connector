@@ -253,6 +253,56 @@ describe('publish', () => {
       expect(fs.text(path)).toBe(text);
     });
 
+    it('saved after the first file went live: rolled back, and the file is kept', async () => {
+      const d = await draft();
+      let done = false;
+      fs.failOn = (op, p) => {
+        if (!done && op === 'rename' && p.includes('about.html')) {
+          done = true;
+          fs.put('index.html', 'by the client');
+        }
+        return false;
+      };
+      await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['index.html'], message: expect.stringContaining('rolled back') });
+      expect(done).toBe(true);
+      expect(fs.text('index.html')).toBe('by the client');
+      expect(fs.files.has('about.html')).toBe(false);
+      expect(noTemps()).toEqual([]);
+    });
+
+    it('saved while a rollback uploads the old version: the file is kept', async () => {
+      const d = await draft();
+      let live = false;
+      let done = false;
+      fs.failOn = (op, p) => {
+        if (op === 'remove' && p === 'old.html') return (live = true); // the publish fails after index.html went live
+        if (live && !done && op === 'write' && p.includes('.crs-tmp-')) {
+          done = true;
+          fs.put('index.html', 'by the client');
+        }
+        return false;
+      };
+      await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'publish_failed' });
+      expect(done).toBe(true);
+      expect(fs.text('index.html')).toBe('by the client');
+      expect(fs.files.has('about.html')).toBe(false);
+      expect(noTemps()).toEqual([]);
+    });
+
+    it('nothing is downloaded between the first file going live and the last', async () => {
+      const d = await draft();
+      let live = false;
+      let reads = 0;
+      fs.failOn = (op) => {
+        if (op === 'rename') live = true;
+        if (op === 'read' && live) reads++;
+        return false;
+      };
+      await core.publish(d.id, SITE, fs, 't');
+      expect(live).toBe(true);
+      expect(reads).toBe(0);
+    });
+
     it('during an undo: the undo is refused and the file is kept', async () => {
       await publishChange((id) => core.writeFiles(id, SITE, fs, [{ path: 'index.html', content: b('v2') }]));
       duringUpload(() => fs.put('index.html', 'by the client'));

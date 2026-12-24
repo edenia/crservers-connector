@@ -637,15 +637,20 @@ export class DeployCore {
 
     // Phase 1: temporary uploads.
     const temps: [tmp: string, path: string][] = [];
+    /** Size and date of each live file when its content was last compared: the same again means no new download. */
+    const seen = new Map<string, string | null>();
     try {
       for (const [path, data] of writes) {
         const tmp = tempName(path);
         temps.push([tmp, path]); // first, so that half an upload is removed too
         await fs.write(tmp, data);
       }
+      // Everything is compared before the first file goes live, so a file saved meanwhile rarely needs a rollback.
+      for (const path of touched) seen.set(path, await this.assertUnchanged(fs, path, previous.get(path) ?? null, cause));
     } catch (e) {
       await this.removeQuietly(fs, temps.map(([t]) => t));
       await this.deleteBlobs(files);
+      if (e instanceof ChangedMeanwhile) throw new DeployError(e.code, `${e.message}. Nothing was published`, e.paths);
       throw new DeployError('publish_failed', `Upload failed; nothing on the live site changed (${(e as Error).message})`);
     }
 
@@ -658,14 +663,14 @@ export class DeployCore {
     let release: Release;
     try {
       for (const [tmp, path] of temps) {
-        await this.assertUnchanged(fs, path, previous.get(path) ?? null, cause);
+        await this.assertUnchanged(fs, path, previous.get(path) ?? null, cause, seen.get(path));
         attempted.add(path);
         await fs.rename(tmp, path);
         applied.add(path);
       }
       for (const path of deletes) {
         if (!(await fs.stat(path))) continue;
-        await this.assertUnchanged(fs, path, previous.get(path) ?? null, cause);
+        await this.assertUnchanged(fs, path, previous.get(path) ?? null, cause, seen.get(path));
         attempted.add(path);
         await fs.remove(path);
       }
@@ -704,11 +709,15 @@ export class DeployCore {
   /**
    * Compares a live file with what the publish check saw, right before replacing or deleting it. The uploads in
    * between can take a while, and a file the client saved meanwhile is in no saved copy: it would be lost for good.
+   * Returns the file's size and date; given back as `seen`, an unchanged pair skips the download.
    */
-  private async assertUnchanged(fs: SiteFs, path: string, before: Buffer | null, cause: Release['cause']): Promise<void> {
+  private async assertUnchanged(fs: SiteFs, path: string, before: Buffer | null, cause: Release['cause'], seen?: string | null): Promise<string | null> {
     const st = await fs.stat(path);
+    const now = st && fingerprint(st);
+    if (seen !== undefined && now === seen) return now;
     const same = st ? before !== null && st.size === before.length && sha256(await fs.read(path)) === sha256(before) : before === null;
     if (!same) throw new ChangedMeanwhile(cause === 'revert' ? 'drift' : 'conflict', 'The live site changed while this was being applied', [path]);
+    return now;
   }
 
   private async isRecorded(siteId: string, id: string): Promise<boolean> {
@@ -802,6 +811,9 @@ export class DeployCore {
     const tmp = tempName(f.path);
     try {
       await fs.write(tmp, before);
+      // The client may have saved the file during that upload: then theirs stays.
+      const now = (await fs.stat(f.path)) ? sha256(await fs.read(f.path)) : null;
+      if (now !== cur) return await this.removeQuietly(fs, [tmp]);
       await fs.rename(tmp, f.path);
     } catch (e) {
       await this.removeQuietly(fs, [tmp]);

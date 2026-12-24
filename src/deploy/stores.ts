@@ -52,6 +52,8 @@ export interface ReleaseFile {
   beforeBlob: string | null;
   /** Hash of the content this release left live (null = deleted). */
   afterHash: string | null;
+  /** The connection was lost and this file may hold either version (a publish that could not be rolled back). */
+  unconfirmed?: boolean;
 }
 
 export interface Release {

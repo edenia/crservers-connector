@@ -4,6 +4,8 @@ import type { SupportLog } from '../db/support.js';
 import { McpServer, type AuthInfo, type CallToolResult, type ListToolsResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { BY_ASSISTANT, BY_SERVER, BY_UPLOAD_LINK, DeployCore, DeployError, READ_TEXT_LIMIT, sha256, stalePreviewMessage } from '../deploy/core.js';
+import { isUnavailable } from '../deploy/ftplimit.js';
+import type { Release } from '../deploy/stores.js';
 import { ImportError, assertMediaMatches, fetchPublicUrl, type UrlFetcher } from '../deploy/fetchurl.js';
 import { MB, PathError, SITE_GUIDE_MAX_BYTES, assertWritable, isSecretPath, isTextPath, maxFileBytes, normalizeSiteDir, normalizeSitePath } from '../deploy/paths.js';
 import { HOME_PAGES, isSkeletonPath } from '../deploy/skeleton.js';
@@ -186,8 +188,10 @@ const ERROR_TEXT: Record<string, string> = {
   drift: 'Estos archivos se cambiaron fuera del conector; no se puede revertir automáticamente. / Files changed outside the connector; revert refused.',
   not_revertible: 'Esa versión ya no está en el historial de deshacer (se guardan las últimas 5). / That release is no longer in the undo history (last 5 kept).',
   publish_failed: 'La publicación falló. / Publish failed.',
+  publish_unrecorded: 'La publicación falló. / Publish failed.',
   limit: 'Límite alcanzado. / Limit reached.',
   invalid: 'Solicitud no válida. / Invalid request.',
+  unavailable: 'No se pudo conectar con el servidor del sitio; esto no dice nada sobre si el archivo existe. Intente de nuevo en un minuto; si continúa, contacte a soporte. / Could not connect to the site\'s server; this says nothing about whether the file exists. Try again in a minute; if it continues, contact support.',
   other_site: 'Estos archivos están en carpetas de otro sitio de este hosting (un subdominio); quítelos del borrador o use ese sitio. / These files are in folders that belong to another site in this hosting account (a subdomain); remove them from the draft or use that site.',
 };
 
@@ -198,6 +202,11 @@ const UPLOAD_HOW_TO =
   'How to use it. (1) The user attached the file in this chat and you can run code with network access: upload it yourself, one request per file: curl -sS -T foto.jpg "<upload_url>/foto.jpg". The answer is JSON with the path it got in the draft. Resize photos first (2000 px on the long side at most, JPEG quality around 78) and use short lowercase names. The copies for srcset are made only by the page in (2), so when the pages of the site use them (foto-800.jpg, foto-1200.jpg, foto-1600.jpg next to foto.jpg; check an existing page or the site guide) make them yourself at those widths and upload them too, never wider than the photo; a file with the same name as an existing one replaces it in the draft. If the request is blocked (no network access to this host), use (2). (2) Give the user upload_url: they open it, pick the files on their phone or computer, and tell you when they are done; the page resizes photos for them and never replaces an existing file (it adds -2 to the name). Then call get_upload_link again, or list_files with changeset_id, to see the paths, and continue with the edit and preview_changeset. Never ask the user to open the link when you can upload the file yourself.';
 
 const LAYOUT_UNAVAILABLE = 'No se pudo confirmar la estructura del hosting; no se cambió nada. Intente de nuevo en unos minutos. / Could not confirm the hosting layout; nothing changed. Try again in a few minutes.';
+
+/** Marks a publish or revert that lost its connection half-way, so nobody takes it for a finished one. */
+function incomplete(r: Release): { incomplete?: true } {
+  return r.files.some((f) => f.unconfirmed) ? { incomplete: true } : {};
+}
 
 export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {}): McpServer {
   const server = new McpServer({ name: 'crservers', title: 'CR Servers', version: '0.1.0' }, { instructions: INSTRUCTIONS });
@@ -303,7 +312,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
         ...(marker ? { deployed_from_github: { ...deployedFrom(marker), help: help('deploy_from_github') } } : {}),
         ...(form ? { managed_components: { contact_form: contactFormInfo(form) } } : {}),
         site_guide: siteGuideInfo(guide),
-        latest_release: latest ? { release: latest.number, when: latest.createdAt, cause: latest.cause } : null,
+        latest_release: latest ? { release: latest.number, when: latest.createdAt, cause: latest.cause, ...incomplete(latest) } : null,
         help: helpInfo(),
       });
     })(),
@@ -422,11 +431,12 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
     (a) =>
       run({ site: a.site }, async ({ site, clientId }, fs) => {
         const f = await fs();
-        const d = await deps.core.startDraft(site.id, f, a.note);
-        await deps.audit.add(site.id, clientId, 'start_changeset', { changeset_id: d.id });
+        // Read before the draft exists: if the server can't be reached, no unused draft is left behind.
         const marker = await readDeployMarker(f);
         const form = await readContactForm(f);
         const guide = await readSiteGuide(f);
+        const d = await deps.core.startDraft(site.id, f, a.note);
+        await deps.audit.add(site.id, clientId, 'start_changeset', { changeset_id: d.id });
         return ok(`Borrador creado para ${site.domain}. / Draft started for ${site.domain}.${marker ? `\n\n${deployNote(marker)}` : ''}\n\n${siteGuideNote(guide)}`, {
           changeset_id: d.id,
           site: site.domain,
@@ -655,7 +665,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
         const f = await fs();
         const rel = await deps.core.publish(a.changeset_id, site.id, f, clientId, undefined, fresh.protectedDirs);
         await deps.audit.add(site.id, clientId, 'publish', { release: rel.number, files: rel.files.map((x) => x.path) });
-        const marker = await readDeployMarker(f);
+        const marker = await readDeployMarker(f).catch(() => null); // already published: never report that as failed
         return ok(`Publicado como versión #${rel.number}. Para deshacer: "revierta la versión #${rel.number}". / Published as release #${rel.number}.${marker ? `\n\n${deployNote(marker)}` : ''}`, {
           release: rel.number,
           live_url: `https://${site.domain}/`,
@@ -669,7 +679,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
     run({ site: a.site }, async ({ site }) => {
       const rels = await deps.core.listReleases(site.id);
       return ok(`${rels.length} versiones en el historial. / ${rels.length} releases.`, {
-        releases: rels.map((r) => ({ release: r.number, when: r.createdAt, cause: r.cause, files_changed: r.files.length, files: r.files.slice(0, 20).map((f) => f.path) })),
+        releases: rels.map((r) => ({ release: r.number, when: r.createdAt, cause: r.cause, ...incomplete(r), files_changed: r.files.length, files: r.files.slice(0, 20).map((f) => f.path) })),
       });
     })(),
   );
@@ -789,6 +799,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
               total += content.length;
               writes.push({ path: to, content, result });
             } catch (e) {
+              if (isUnavailable(e)) throw e; // nothing is copied yet, and the other copies need the same server
               result.error = e instanceof PathError ? `${e.message}.${pathHelp(e.path)}` : e instanceof TooLarge ? TOO_LARGE_TEXT : (e as Error).message;
             }
           }

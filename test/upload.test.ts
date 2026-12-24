@@ -38,6 +38,13 @@ describe('upload page', () => {
     expect(html).not.toContain('tickets/new');
   });
 
+  it('tells the client to contact support when the server refused our login (424), not to try again', () => {
+    for (const [lang, text] of [['es', 'contacte a soporte'], ['en', 'contact support']] as const) {
+      const html = uploadPage(lang, { domain: 'uat.example', folder: 'img', widths: [] }, [], 'n0nce');
+      expect(html).toMatch(new RegExp(`"424":"[^"]*${text}`));
+    }
+  });
+
   it('links to the client area\'s new ticket page for feedback, when it knows where that is', () => {
     const html = uploadPage('en', { domain: 'uat.example', folder: 'img', widths: [] }, [], 'n0nce', 'https://clients.example.test/tickets/new/?a=1&b="2');
     expect(html).toContain('<a href="https://clients.example.test/tickets/new/?a=1&amp;b=&quot;2" target="_blank" rel="noopener noreferrer">Send feedback to CR Servers</a>');

@@ -16,6 +16,10 @@ export const LOGIN_RETRY_MS = 3_600_000;
 /** How long a login that worked is trusted: after that, parallel calls share one attempt again. */
 export const LOGIN_TRUST_MS = 60_000;
 
+/** An account that just came back may still refuse logins for a moment, so for BACK_MS a refusal counts for only BACK_RETRY_MS. */
+const BACK_MS = 300_000;
+const BACK_RETRY_MS = 60_000;
+
 export const LOGIN_REFUSED_TEXT = 'The site\'s server refused the connector\'s login. Trying again does not help: contact support to renew this site\'s access';
 
 export function loginRefused(cause?: unknown): DeployError {
@@ -29,10 +33,12 @@ function isRefusal(e: unknown): boolean {
   return e instanceof FTPError && e.code === 530 && !/maximum|too many|connections/i.test(e.message);
 }
 
-type State = { is: 'works'; at: number } | { is: 'refused'; at: number } | { is: 'trying'; result: Promise<unknown> };
+type State = { is: 'works'; at: number } | { is: 'refused'; until: number } | { is: 'trying'; result: Promise<unknown> };
 
 export class FtpLogins {
   private readonly logins = new Map<string, State>();
+  /** Accounts (server and user) that came back, and when. */
+  private readonly back = new Map<string, number>();
 
   constructor(
     private readonly retryMs = LOGIN_RETRY_MS,
@@ -46,13 +52,15 @@ export class FtpLogins {
 
   /** The account is back (unsuspended): its refused logins may be tried again. */
   forget(host: string, user: string): void {
+    for (const [k, at] of this.back) if (this.now() - at >= BACK_MS) this.back.delete(k);
+    this.back.set(`${host} ${user}`, this.now());
     for (const [id, s] of this.logins) if (s.is === 'refused' && id.startsWith(`${host} ${user} `)) this.logins.delete(id);
   }
 
   /** Throws when the server refused this login recently. */
   check(id: string): void {
     const s = this.logins.get(id);
-    if (s?.is === 'refused' && this.now() - s.at < this.retryMs) throw loginRefused();
+    if (s?.is === 'refused' && this.now() < s.until) throw loginRefused();
   }
 
   /** Runs `attempt` (connect and log in), unless this login was refused recently, or joins the first attempt's result. */
@@ -76,7 +84,9 @@ export class FtpLogins {
       this.logins.set(id, { is: 'works', at: this.now() });
     } catch (e) {
       if (isRefusal(e)) {
-        this.logins.set(id, { is: 'refused', at: this.now() });
+        const back = this.back.get(id.slice(0, id.lastIndexOf(' ')));
+        const justBack = back !== undefined && this.now() - back < BACK_MS;
+        this.logins.set(id, { is: 'refused', until: this.now() + (justBack ? Math.min(BACK_RETRY_MS, this.retryMs) : this.retryMs) });
         throw loginRefused(e);
       }
       // The server didn't answer the login: nothing learned about it.

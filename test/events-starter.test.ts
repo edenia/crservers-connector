@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { clientAreaEvents } from '../src/auth/events.js';
 import { b64url, hmac } from '../src/crypto.js';
 import { FtpLogins } from '../src/deploy/ftplogins.js';
+import { FtpSiteFs } from '../src/deploy/ftpfs.js';
+import { SiteRepo } from '../src/sites.js';
 import { FTPError } from 'basic-ftp';
 
 /** Which lifecycle events forget the starter data, and which of them release the service's one AI draft. */
@@ -44,6 +46,28 @@ describe('lifecycle events and the starter draft', () => {
     await send('unsuspend', [], logins);
     expect(() => logins.check(mine)).not.toThrow();
     expect(() => logins.check(other)).toThrow(/contact support/);
+  });
+
+  it('just after the unsuspend, a refusal counts for a minute, not an hour', async () => {
+    let now = 0;
+    const logins = new FtpLogins(undefined, () => now);
+    const id = FtpLogins.id('h:21', 'u', 'p');
+    let refuse!: (e: Error) => void;
+    const inFlight = logins.login(id, () => new Promise((_, no) => (refuse = no))).catch(() => undefined);
+    await send('unsuspend', [], logins);
+    refuse(new FTPError({ code: 530, message: '530 Login incorrect.' }));
+    await inFlight;
+    now = 59_999;
+    expect(() => logins.check(id)).toThrow(/contact support/);
+    now = 60_000;
+    expect(() => logins.check(id)).not.toThrow();
+  });
+
+  it('the event names servers and users exactly as the FTP connections do', async () => {
+    const pool = { query: async () => ({ rows: [{ ftp_host: 'server.example.com', ftp_user: 'u' }] }) };
+    const [x] = await new SiteRepo(pool as never, randomBytes(32)).ftpUsers(42);
+    const fs = new FtpSiteFs({ host: 'server.example.com', user: 'u', password: 'p', secure: true });
+    expect(FtpLogins.id(x!.host, x!.user, 'p')).toBe((fs as unknown as { loginId: string }).loginId);
   });
 
   it('suspend and unsuspend forget nothing', async () => {

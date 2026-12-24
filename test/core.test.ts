@@ -289,6 +289,44 @@ describe('publish', () => {
       expect(noTemps()).toEqual([]);
     });
 
+    it('a page the draft deletes and the client deletes too is no conflict', async () => {
+      const d = await draft();
+      duringUpload(() => void fs.files.delete('old.html'));
+      await core.publish(d.id, SITE, fs, 't');
+      expect(fs.text('index.html')).toBe('v2');
+      expect(fs.files.has('old.html')).toBe(false);
+    });
+
+    it('a big publish lists the folder a few times, not once per file, and still sees a file saved during the upload', async () => {
+      const paths = Array.from({ length: 200 }, (_, i) => `p${i}.html`);
+      for (const p of paths) fs.put(p, 'old');
+      const make = async (text: string) => {
+        const d = await core.startDraft(SITE, fs);
+        for (let i = 0; i < paths.length; i += 50) await core.writeFiles(d.id, SITE, fs, paths.slice(i, i + 50).map((path) => ({ path, content: b(text) })));
+        await core.preview(d.id, SITE, fs);
+        return d;
+      };
+      const d = await make('new');
+      const list = fs.list.bind(fs);
+      let live = false;
+      let lists = 0;
+      fs.failOn = (op) => {
+        if (op === 'rename') live = true;
+        return false;
+      };
+      fs.list = async (dir) => {
+        if (live) lists++;
+        return list(dir);
+      };
+      await core.publish(d.id, SITE, fs, 't');
+      expect(lists).toBeLessThan(20);
+      const d2 = await make('newer');
+      duringUpload(() => fs.put('p150.html', 'by the client'));
+      await expect(core.publish(d2.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['p150.html'] });
+      expect(fs.text('p150.html')).toBe('by the client');
+      expect(fs.text('p0.html')).toBe('new');
+    });
+
     it('nothing is downloaded between the first file going live and the last', async () => {
       const d = await draft();
       let live = false;
@@ -432,12 +470,14 @@ describe('folders emptied by a publish', () => {
     const list = fs.list.bind(fs);
     let calls = 0;
     fs.list = async (d) => {
-      if (++calls === 1) throw new Error('connection lost');
+      // The clean-up's first listing: both files are deleted by then.
+      if (!fs.files.has('b/index.html') && ++calls === 1) throw new Error('connection lost');
       return list(d);
     };
     const before = fs.removedDirs.length;
     const rel = await publishChange((id) => core.deleteFiles(id, SITE, fs, ['a/index.html', 'b/index.html']));
     expect(rel.files).toHaveLength(2);
+    expect(calls).toBe(1);
     expect(fs.removedDirs.length - before).toBe(0);
   });
 

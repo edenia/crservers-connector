@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseLayout, type ClientAreaApi, type LayoutSite } from '../src/auth/clientarea.js';
 import { LayoutSync, LayoutUnavailable } from '../src/auth/layout.js';
 import type { Site, SiteRepo } from '../src/sites.js';
@@ -82,5 +82,74 @@ describe('layout refresh', () => {
     const r = repo([mk('gone.example', 'subdomain', ['x'])]);
     const sync = new LayoutSync(r, answer([{ domain: 'other.example', kind: 'main', protected_dirs: [] }]));
     expect((await sync.fresh((await r.byId('gone.example'))!, true)).protectedDirs).toEqual(['x']);
+  });
+
+  describe('an old stored layout', () => {
+    const OLD = new Date(0);
+    /** A client area that answers only when told to. */
+    const slow = () => {
+      let calls = 0;
+      let settle!: { ok: () => void; down: () => void };
+      const layout = () => {
+        calls++;
+        return new Promise<LayoutSite[]>((resolve, reject) => {
+          settle = { ok: () => resolve([{ domain: 'a.example', kind: 'main', protected_dirs: ['dev', 'shop'] }]), down: () => reject(new Error('down')) };
+        });
+      };
+      return { ca: { exchange: async () => null, layout } as ClientAreaApi, calls: () => calls, ok: () => settle.ok(), down: () => settle.down() };
+    };
+    const settled = async (p: Promise<unknown>) => {
+      let done = false;
+      const mark = () => void (done = true);
+      p.then(mark, mark);
+      await new Promise((r) => setTimeout(r, 20));
+      return done;
+    };
+
+    it('reading and drafting use it at once and refresh it in the background', async () => {
+      const r = repo([mk('a.example', 'main', ['dev'], OLD)]);
+      const area = slow();
+      const sync = new LayoutSync(r, area.ca);
+      expect((await sync.fresh((await r.byId('a.example'))!, false)).protectedDirs).toEqual(['dev']);
+      expect(area.calls()).toBe(1);
+      area.ok();
+      await vi.waitFor(async () => expect((await r.byId('a.example'))!.protectedDirs).toEqual(['dev', 'shop']));
+    });
+
+    it('publishing waits for the answer, also when a background refresh is already running', async () => {
+      const r = repo([mk('a.example', 'main', ['dev'], OLD)]);
+      const area = slow();
+      const sync = new LayoutSync(r, area.ca);
+      const site = (await r.byId('a.example'))!;
+      await sync.fresh(site, false);
+      const publish = sync.fresh(site, true);
+      expect(await settled(publish)).toBe(false);
+      area.ok();
+      expect((await publish).protectedDirs).toEqual(['dev', 'shop']);
+      expect(area.calls()).toBe(1);
+    });
+
+    it('publishing is refused when the background refresh it waits for fails; drafting goes on and the failure is logged', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const r = repo([mk('a.example', 'main', ['dev'], OLD)]);
+      const area = slow();
+      const sync = new LayoutSync(r, area.ca);
+      const site = (await r.byId('a.example'))!;
+      expect((await sync.fresh(site, false)).protectedDirs).toEqual(['dev']);
+      const publish = sync.fresh(site, true);
+      area.down();
+      await expect(publish).rejects.toBeInstanceOf(LayoutUnavailable);
+      expect(warn.mock.calls.some(([l]) => String(l).includes('layout_refresh_failed'))).toBe(true);
+      warn.mockRestore();
+    });
+
+    it('a layout that was never confirmed is waited for, even by a draft', async () => {
+      const r = repo([mk('a.example', 'main', [])]);
+      const area = slow();
+      const draft = new LayoutSync(r, area.ca).fresh((await r.byId('a.example'))!, false);
+      expect(await settled(draft)).toBe(false);
+      area.ok();
+      expect((await draft).protectedDirs).toEqual(['dev', 'shop']);
+    });
   });
 });

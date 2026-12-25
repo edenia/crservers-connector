@@ -51,6 +51,8 @@ const liveFetches: string[] = [];
 let sitesRepo: SiteRepo;
 /** The client area's current layout per hosting service; unset = what the connector already stores. */
 const layouts = new Map<number, LayoutSite[] | 'down'>();
+/** While set, the client area's layout answer waits for it (a slow client area). */
+let layoutGate: Promise<void> | undefined;
 /** Feedback tickets the (fake) client area opened; 'down' makes it refuse. */
 const tickets: FeedbackTicket[] = [];
 let ticketsDown = false;
@@ -63,6 +65,7 @@ const clientArea: ClientAreaApi = {
     return { ticket: String(900 + tickets.length) };
   },
   layout: async (serviceId) => {
+    await layoutGate;
     const l = layouts.get(serviceId);
     if (l === 'down') throw new Error('client area down');
     return l ?? (await sitesRepo.byService(serviceId)).map((s) => ({ domain: s.domain, kind: s.kind, protected_dirs: s.protectedDirs }));
@@ -1454,6 +1457,43 @@ describe('several sites per hosting service and per connection', () => {
     expect(siteFs.files.has('nosotros.html')).toBe(false);
     layouts.delete(88);
     await c.close();
+  });
+
+  it('with a slow client area, drafting goes on at once but publish and undo wait and are refused for a new subdomain', async () => {
+    const c = await mcpClient(token);
+    const { data: first } = await call(c, 'start_changeset', { site: 'selva.example' });
+    await call(c, 'write_files', { changeset_id: first.changeset_id, files: [{ path: 'blog/index.html', content: 'v1' }] });
+    await call(c, 'preview_changeset', { changeset_id: first.changeset_id });
+    const live = await call(c, 'publish', { changeset_id: first.changeset_id });
+    expect(live.isError).toBe(false);
+
+    // blog.selva.example is created in the panel; the client area is slow to say so.
+    const before = (await sitesRepo.byAccount(88))!.protectedDirs;
+    layouts.set(88, [{ domain: 'selva.example', kind: 'main', protected_dirs: [...before, 'blog'] }]);
+    let open!: () => void;
+    layoutGate = new Promise((r) => (open = r));
+    try {
+      const { data: d } = await call(c, 'start_changeset', { site: 'selva.example' });
+      expect((await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'blog/index.html', content: 'v2' }] })).isError).toBe(false);
+      expect((await call(c, 'preview_changeset', { changeset_id: d.changeset_id })).isError).toBe(false);
+
+      let answered = 0;
+      const publish = call(c, 'publish', { changeset_id: d.changeset_id }).finally(() => answered++);
+      const undo = call(c, 'revert_release', { site: 'selva.example', release: live.data.release }).finally(() => answered++);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(answered).toBe(0);
+      open();
+      for (const r of [await publish, await undo]) {
+        expect(r.isError).toBe(true);
+        expect(r.text).toContain('blog/');
+      }
+      expect(siteFs.files.get('blog/index.html')!.toString()).toBe('v1');
+    } finally {
+      open();
+      layoutGate = undefined;
+      layouts.delete(88);
+      await c.close();
+    }
   });
 
   it('removing access for one site keeps the connection for the others', async () => {

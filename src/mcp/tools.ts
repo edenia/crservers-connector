@@ -232,7 +232,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
       site = r.site;
     }
     if (site.status !== 'active') return fail(`La publicación está pausada para ${site.domain}; contacte a soporte (${help('contact_support').es}). / Publishing is paused for ${site.domain}; contact support (${help('contact_support').en}).`);
-    // Picks up subdomains created since the client connected (falls back to the stored layout).
+    // The stored layout, refreshed in the background when it is old. publish and revert wait for a confirmed one.
     const current = deps.layout ? await deps.layout.fresh(site, false) : site;
     trace.siteId = current.id;
     trace.serviceId = current.serviceId;

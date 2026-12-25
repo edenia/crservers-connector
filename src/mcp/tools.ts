@@ -232,7 +232,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
       site = r.site;
     }
     if (site.status !== 'active') return fail(`La publicación está pausada para ${site.domain}; contacte a soporte (${help('contact_support').es}). / Publishing is paused for ${site.domain}; contact support (${help('contact_support').en}).`);
-    // Picks up subdomains created since the client connected (falls back to the stored layout).
+    // The stored layout, refreshed in the background when it is old. publish and revert wait for a confirmed one.
     const current = deps.layout ? await deps.layout.fresh(site, false) : site;
     trace.siteId = current.id;
     trace.serviceId = current.serviceId;
@@ -647,7 +647,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
           if (!s.previewed) throw new DeployError('not_previewed', stalePreviewMessage(s.changedSincePreview));
           const blocked = refuseOtherSites(fresh, [...s.added, ...s.modified, ...s.deleted]);
           if (blocked) return blocked;
-          const reasons = approvalReasons(s, site);
+          const reasons = approvalReasons(s, fresh); // read after the wait: the owner may have just asked to approve every publish
           if (reasons.length) {
             const r = await deps.approvals.request({
               draftId: a.changeset_id, siteId: site.id, version: s.version, clientId, reasons,

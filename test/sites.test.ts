@@ -9,22 +9,22 @@ describe('client area sites list', () => {
   it('accepts main, secondary and subdomain entries', () => {
     expect(parseSites([
       { account_id: 5, domain: 'Selva.example', kind: 'main', protected_dirs: ['dev', 'shop/beta'], site_setup: 'v1.x.y.z' },
-      { account_id: 5, domain: 'dev.selva.example', kind: 'subdomain' },
+      { account_id: 5, domain: 'dev.main.example', kind: 'subdomain' },
     ])).toEqual([
-      { account_id: 5, domain: 'selva.example', kind: 'main', protected_dirs: ['dev', 'shop/beta'], site_setup: 'v1.x.y.z' },
-      { account_id: 5, domain: 'dev.selva.example', kind: 'subdomain', protected_dirs: [] },
+      { account_id: 5, domain: 'main.example', kind: 'main', protected_dirs: ['dev', 'shop/beta'], site_setup: 'v1.x.y.z' },
+      { account_id: 5, domain: 'dev.main.example', kind: 'subdomain', protected_dirs: [] },
     ]);
   });
 
   it('refuses anything unexpected', () => {
     for (const bad of [
       [],
-      'selva.example',
-      [{ account_id: '5', domain: 'selva.example', kind: 'main' }],
+      'main.example',
+      [{ account_id: '5', domain: 'main.example', kind: 'main' }],
       [{ account_id: 5, domain: 'not a domain', kind: 'main' }],
-      [{ account_id: 5, domain: 'selva.example', kind: 'pointer' }],
-      [{ account_id: 5, domain: 'selva.example', kind: 'main', protected_dirs: ['../etc'] }],
-      [{ account_id: 5, domain: 'selva.example', kind: 'main', protected_dirs: ['/abs'] }],
+      [{ account_id: 5, domain: 'main.example', kind: 'pointer' }],
+      [{ account_id: 5, domain: 'main.example', kind: 'main', protected_dirs: ['../etc'] }],
+      [{ account_id: 5, domain: 'main.example', kind: 'main', protected_dirs: ['/abs'] }],
       Array.from({ length: 26 }, (_, i) => ({ account_id: 5, domain: `s${i}.example`, kind: 'secondary' })),
     ]) {
       expect(() => parseSites(bad), JSON.stringify(bad).slice(0, 60)).toThrow();
@@ -33,16 +33,16 @@ describe('client area sites list', () => {
 });
 
 describe('choosing the site for a tool call', () => {
-  const two = [site('carrot.example'), site('selva.example')];
+  const two = [site('beta.example'), site('main.example')];
 
   it('uses the only site, or the one named (URL forms and www accepted)', () => {
-    expect(chooseSite([site('selva.example')])).toMatchObject({ site: { domain: 'selva.example' } });
-    expect(chooseSite(two, 'HTTPS://www.Selva.example:443/contact')).toMatchObject({ site: { domain: 'selva.example' } });
+    expect(chooseSite([site('main.example')])).toMatchObject({ site: { domain: 'main.example' } });
+    expect(chooseSite(two, 'HTTPS://www.Selva.example:443/contact')).toMatchObject({ site: { domain: 'main.example' } });
   });
 
   it('asks which site when there are several, and names them', () => {
     const r = chooseSite(two);
-    expect('error' in r && r.error).toContain('carrot.example, selva.example');
+    expect('error' in r && r.error).toContain('beta.example, main.example');
     expect('error' in chooseSite(two, 'other.example')).toBe(true);
   });
 });

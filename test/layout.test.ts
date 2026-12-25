@@ -22,9 +22,9 @@ function repo(sites: Site[]) {
 
 describe('client area layout answer', () => {
   it('accepts sites with their protected folders', () => {
-    expect(parseLayout([{ domain: 'Carrotico.example', kind: 'main', protected_dirs: ['api'] }, { domain: 'api.carrotico.example', kind: 'subdomain', protected_dirs: [] }])).toEqual([
-      { domain: 'carrotico.example', kind: 'main', protected_dirs: ['api'] },
-      { domain: 'api.carrotico.example', kind: 'subdomain', protected_dirs: [] },
+    expect(parseLayout([{ domain: 'Main.example', kind: 'main', protected_dirs: ['api'] }, { domain: 'api.main.example', kind: 'subdomain', protected_dirs: [] }])).toEqual([
+      { domain: 'main.example', kind: 'main', protected_dirs: ['api'] },
+      { domain: 'api.main.example', kind: 'subdomain', protected_dirs: [] },
     ]);
   });
 
@@ -39,18 +39,18 @@ describe('layout refresh', () => {
   const answer = (sites: LayoutSite[]): ClientAreaApi => ({ exchange: async () => null, layout: async () => sites });
 
   it('picks up a subdomain created after connecting, for every site of the service', async () => {
-    const r = repo([mk('carrotico.example', 'main', []), mk('realty.example', 'secondary', [])]);
+    const r = repo([mk('main.example', 'main', []), mk('beta.example', 'secondary', [])]);
     let calls = 0;
     const ca: ClientAreaApi = { exchange: async () => null, layout: async () => (calls++, [
-      { domain: 'carrotico.example', kind: 'main', protected_dirs: ['api'] },
-      { domain: 'realty.example', kind: 'secondary', protected_dirs: [] },
-      { domain: 'api.carrotico.example', kind: 'subdomain', protected_dirs: [] },
+      { domain: 'main.example', kind: 'main', protected_dirs: ['api'] },
+      { domain: 'beta.example', kind: 'secondary', protected_dirs: [] },
+      { domain: 'api.main.example', kind: 'subdomain', protected_dirs: [] },
     ]) };
     const sync = new LayoutSync(r, ca);
-    const site = (await r.byId('carrotico.example'))!;
+    const site = (await r.byId('main.example'))!;
     expect((await sync.fresh(site, true)).protectedDirs).toEqual(['api']);
     // One call per service refreshes its other sites too, and a fresh layout isn't asked again.
-    const other = (await r.byId('realty.example'))!;
+    const other = (await r.byId('beta.example'))!;
     expect(other.layoutCheckedAt).not.toBeNull();
     await sync.fresh(other, true);
     expect(calls).toBe(1);

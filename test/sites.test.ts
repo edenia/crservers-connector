@@ -8,7 +8,7 @@ const site = (domain: string): Site => ({ id: domain, serviceId: 1, domain, kind
 describe('client area sites list', () => {
   it('accepts main, secondary and subdomain entries', () => {
     expect(parseSites([
-      { account_id: 5, domain: 'Selva.example', kind: 'main', protected_dirs: ['dev', 'shop/beta'], site_setup: 'v1.x.y.z' },
+      { account_id: 5, domain: 'Main.example', kind: 'main', protected_dirs: ['dev', 'shop/beta'], site_setup: 'v1.x.y.z' },
       { account_id: 5, domain: 'dev.main.example', kind: 'subdomain' },
     ])).toEqual([
       { account_id: 5, domain: 'main.example', kind: 'main', protected_dirs: ['dev', 'shop/beta'], site_setup: 'v1.x.y.z' },
@@ -37,7 +37,7 @@ describe('choosing the site for a tool call', () => {
 
   it('uses the only site, or the one named (URL forms and www accepted)', () => {
     expect(chooseSite([site('main.example')])).toMatchObject({ site: { domain: 'main.example' } });
-    expect(chooseSite(two, 'HTTPS://www.Selva.example:443/contact')).toMatchObject({ site: { domain: 'main.example' } });
+    expect(chooseSite(two, 'HTTPS://www.Main.example:443/contact')).toMatchObject({ site: { domain: 'main.example' } });
   });
 
   it('asks which site when there are several, and names them', () => {

@@ -3,6 +3,7 @@ import { Client, FileType, FTPError, type FileInfo } from 'basic-ftp';
 import { DeployError } from './core.js';
 import { ftpSlots, isUnavailable, unavailable, type FtpSlots, type SlotHolder } from './ftplimit.js';
 import { FtpLogins, ftpLogins } from './ftplogins.js';
+import { ConnectTimer } from './ftptiming.js';
 import { baseOf, dirOf, type SiteEntry, type SiteFs } from './sitefs.js';
 
 /**
@@ -22,6 +23,8 @@ export interface FtpSiteConfig {
   /** Only for tests with a self-signed server. */
   allowSelfSigned?: boolean;
   timeoutMs?: number;
+  /** Set = log how long each step of a new connection takes (ftptiming.ts), with the time spent reading this config. */
+  timing?: { configMs: number };
 }
 
 const abs = (path: string) => `/${path}`;
@@ -41,6 +44,8 @@ export class FtpSiteFs implements SiteFs {
   private slot: SlotHolder | null = null;
   private ended = false;
   private readonly loginId: string;
+  /** For the timing log's first connection only: a reconnect doesn't read the login again. */
+  private configMs: number | undefined;
 
   constructor(
     private readonly cfg: FtpSiteConfig,
@@ -48,6 +53,7 @@ export class FtpSiteFs implements SiteFs {
     private readonly logins: FtpLogins = ftpLogins,
   ) {
     this.loginId = FtpLogins.id(this.hostKey, cfg.user, cfg.password);
+    this.configMs = cfg.timing?.configMs;
   }
 
   /** basic-ftp is strictly sequential per connection; serialize every operation. */
@@ -114,21 +120,30 @@ export class FtpSiteFs implements SiteFs {
   private async connect(): Promise<Client> {
     if (this.client && !this.client.closed) return this.client;
     this.logins.check(this.loginId); // a login refused recently doesn't even take a place
+    const timer = this.cfg.timing && new ConnectTimer(this.cfg.host, this.configMs);
+    this.configMs = undefined;
     if (!this.slot) await this.takeSlot();
+    timer?.slotTaken();
     const c = new Client(this.cfg.timeoutMs ?? 30_000);
     try {
-      await this.logins.login(this.loginId, () => c.access({
-        host: this.cfg.host,
-        port: this.cfg.port ?? 21,
-        user: this.cfg.user,
-        password: this.cfg.password,
-        secure: this.cfg.secure,
-        secureOptions: this.cfg.secure ? { servername: this.cfg.host, rejectUnauthorized: !this.cfg.allowSelfSigned } : undefined,
-      }));
+      await this.logins.login(this.loginId, () => {
+        const opening = c.access({
+          host: this.cfg.host,
+          port: this.cfg.port ?? 21,
+          user: this.cfg.user,
+          password: this.cfg.password,
+          secure: this.cfg.secure,
+          secureOptions: this.cfg.secure ? { servername: this.cfg.host, rejectUnauthorized: !this.cfg.allowSelfSigned } : undefined,
+        });
+        timer?.watch(c.ftp.socket);
+        return opening;
+      });
+      timer?.done(true);
     } catch (e) {
       // A refused login (stale password, TLS failure) leaves the socket open on the server until its own timeout;
       // on a shared hosting server those idle sessions count against the limit for every site (incident 2026-12-23).
       this.disconnect(c);
+      timer?.done(false);
       throw this.lost(e);
     }
     this.client = c;

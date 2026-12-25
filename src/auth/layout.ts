@@ -34,14 +34,16 @@ export class LayoutSync {
 
   async fresh(site: Site, strict: boolean): Promise<Site> {
     if (site.layoutCheckedAt && this.now() - site.layoutCheckedAt.getTime() < this.maxAgeMs) return site;
+    const joined = this.inflight.has(site.serviceId);
     const refresh = this.refreshService(site.serviceId);
-    // A layout that was never confirmed isn't good enough to go ahead with, even for a draft.
+    // A layout that was never confirmed is waited for, but a draft still goes ahead if there is no answer.
     if (!strict && site.layoutCheckedAt) {
       refresh.catch((e: Error) => logFailed(site, e));
       return site;
     }
     try {
-      await refresh;
+      // Publishing gets an attempt of its own when the refresh it found running fails.
+      await (strict && joined ? refresh.catch(() => this.refreshService(site.serviceId)) : refresh);
     } catch (e) {
       logFailed(site, e as Error);
       if (strict) throw new LayoutUnavailable('Could not confirm the hosting layout');

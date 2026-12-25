@@ -847,6 +847,38 @@ describe('approval link', () => {
     await c.close();
   });
 
+  it('approving waits for a slow client area, and is refused for a new subdomain\'s folder or without an answer', async () => {
+    const c = await mcpClient(await connect('publish'));
+    const { data: d } = await call(c, 'start_changeset');
+    await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'nuevo/index.html', content: 'x' }] });
+    await call(c, 'preview_changeset', { changeset_id: d.changeset_id });
+    const { path, session } = await signInToApprove((await call(c, 'publish', { changeset_id: d.changeset_id })).data.approval_url);
+    const approve = () =>
+      fetch(`${base}${path}`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: session!, origin: base }, body: 'decision=approve' });
+    const before = (await sitesRepo.byAccount(15))!;
+    let open!: () => void;
+    try {
+      layouts.set(15, 'down');
+      expect((await approve()).status).toBe(503);
+
+      layouts.set(15, [{ domain: before.domain, kind: before.kind, protected_dirs: [...before.protectedDirs, 'nuevo'] }]);
+      layoutGate = new Promise((r) => (open = r));
+      let answered = false;
+      const res = approve().finally(() => (answered = true));
+      await new Promise((r) => setTimeout(r, 200));
+      expect(answered).toBe(false);
+      open();
+      expect((await res).status).toBe(409);
+      expect(siteFs.files.has('nuevo/index.html')).toBe(false);
+    } finally {
+      open?.();
+      layoutGate = undefined;
+      layouts.delete(15);
+      await sitesRepo.setLayout(before.id, before.kind, before.protectedDirs);
+      await c.close();
+    }
+  });
+
   it('another account, or a connection code, cannot approve', async () => {
     const c = await mcpClient(await connect('publish'));
     const id = await draftTouchingHome(c, '<h1>otro</h1>');
@@ -1492,6 +1524,28 @@ describe('several sites per hosting service and per connection', () => {
       open();
       layoutGate = undefined;
       layouts.delete(88);
+      await c.close();
+    }
+  });
+
+  it('publish obeys "approve every publish" when the owner turns it on while it waits for the layout', async () => {
+    const c = await mcpClient(token);
+    const { data: d } = await call(c, 'start_changeset', { site: 'selva.example' });
+    await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'nota.html', content: 'x' }] });
+    await call(c, 'preview_changeset', { changeset_id: d.changeset_id });
+    let open!: () => void;
+    layoutGate = new Promise((r) => (open = r));
+    try {
+      const publish = call(c, 'publish', { changeset_id: d.changeset_id });
+      await new Promise((r) => setTimeout(r, 200));
+      await api('settings', { service_id: 88, domain: 'selva.example', approve_every_publish: true });
+      open();
+      expect((await publish).data).toMatchObject({ needs_approval: true, reasons: ['always'] });
+      expect(siteFs.files.has('nota.html')).toBe(false);
+    } finally {
+      open();
+      layoutGate = undefined;
+      await api('settings', { service_id: 88, domain: 'selva.example', approve_every_publish: false });
       await c.close();
     }
   });

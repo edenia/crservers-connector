@@ -647,7 +647,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
           if (!s.previewed) throw new DeployError('not_previewed', stalePreviewMessage(s.changedSincePreview));
           const blocked = refuseOtherSites(fresh, [...s.added, ...s.modified, ...s.deleted]);
           if (blocked) return blocked;
-          const reasons = approvalReasons(s, site);
+          const reasons = approvalReasons(s, fresh); // read after the wait: the owner may have just asked to approve every publish
           if (reasons.length) {
             const r = await deps.approvals.request({
               draftId: a.changeset_id, siteId: site.id, version: s.version, clientId, reasons,

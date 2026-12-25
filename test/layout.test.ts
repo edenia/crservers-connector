@@ -129,17 +129,40 @@ describe('layout refresh', () => {
       expect(area.calls()).toBe(1);
     });
 
-    it('publishing is refused when the background refresh it waits for fails; drafting goes on and the failure is logged', async () => {
+    it('a background refresh that fails is logged and never left unhandled', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      const r = repo([mk('a.example', 'main', ['dev'], OLD)]);
-      const area = slow();
-      const sync = new LayoutSync(r, area.ca);
-      const site = (await r.byId('a.example'))!;
-      expect((await sync.fresh(site, false)).protectedDirs).toEqual(['dev']);
-      const publish = sync.fresh(site, true);
-      area.down();
-      await expect(publish).rejects.toBeInstanceOf(LayoutUnavailable);
-      expect(warn.mock.calls.some(([l]) => String(l).includes('layout_refresh_failed'))).toBe(true);
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      try {
+        const r = repo([mk('a.example', 'main', ['dev'], OLD)]);
+        const area = slow();
+        expect((await new LayoutSync(r, area.ca).fresh((await r.byId('a.example'))!, false)).protectedDirs).toEqual(['dev']);
+        area.down();
+        await new Promise((res) => setTimeout(res, 20));
+        expect(warn.mock.calls.filter(([l]) => String(l).includes('layout_refresh_failed'))).toHaveLength(1);
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandled);
+        warn.mockRestore();
+      }
+    });
+
+    it('publishing asks once more when the background refresh it waited for fails, and is refused if that fails too', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      for (const second of ['ok', 'down'] as const) {
+        const r = repo([mk('a.example', 'main', ['dev'], OLD)]);
+        const area = slow();
+        const sync = new LayoutSync(r, area.ca);
+        const site = (await r.byId('a.example'))!;
+        await sync.fresh(site, false);
+        const publish = sync.fresh(site, true).then((x) => x.protectedDirs, (e: unknown) => e);
+        area.down();
+        await vi.waitFor(() => expect(area.calls()).toBe(2));
+        area[second]();
+        if (second === 'ok') expect(await publish).toEqual(['dev', 'shop']);
+        else expect(await publish).toBeInstanceOf(LayoutUnavailable);
+        expect(area.calls()).toBe(2);
+      }
       warn.mockRestore();
     });
 

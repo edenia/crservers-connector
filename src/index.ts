@@ -45,7 +45,11 @@ const provider = new ConnectorOAuthProvider({
 const core = new DeployCore({ drafts: new PgDraftStore(pool), releases: new PgReleaseStore(pool), blobs: new PgBlobStore(pool) });
 const preview = new PreviewService(pool, sites, cfg.PUBLIC_URL);
 const audit = new AuditLog(pool);
-const openFs = async (siteId: string) => new FtpSiteFs(await sites.ftpConfig(siteId));
+const openFs = async (siteId: string) => {
+  const from = performance.now();
+  const ftp = await sites.ftpConfig(siteId);
+  return new FtpSiteFs(cfg.FTP_TIMING ? { ...ftp, timing: { configMs: performance.now() - from } } : ftp);
+};
 const appName = (id: string) => clients.displayName(id);
 const layout = new LayoutSync(sites, clientArea);
 const approvals = new ApprovalService({

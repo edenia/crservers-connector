@@ -98,6 +98,8 @@ const schema = z.object({
   /** Extra exact redirect URIs, comma-separated (e.g. the one shown in OpenAI's dashboard, or MCP Inspector in dev). */
   /** OpenAI apps directory domain verification token, served at /.well-known/openai-apps-challenge. */
   OPENAI_APPS_CHALLENGE: z.string().trim().default(''),
+  /** `on` logs how long each step of a new FTP connection takes (src/deploy/ftptiming.ts). Any other value = off. */
+  FTP_TIMING: z.string().default('').transform((v) => v.trim().toLowerCase() === 'on'),
   EXTRA_REDIRECT_URIS: z
     .string()
     .default('')

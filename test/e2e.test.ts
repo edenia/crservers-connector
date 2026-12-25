@@ -1487,7 +1487,7 @@ describe('several sites per hosting service and per connection', () => {
         expect(r.isError).toBe(true);
         expect(r.text).toContain('blog/');
       }
-      expect(siteFs.files.get('blog/index.html')!.toString()).toBe('v1');
+      expect(siteFs.files.get('blog/index.html')!.data.toString()).toBe('v1');
     } finally {
       open();
       layoutGate = undefined;

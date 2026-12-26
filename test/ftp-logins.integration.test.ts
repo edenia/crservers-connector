@@ -11,6 +11,7 @@ import { FtpSlots } from '../src/deploy/ftplimit.js';
 import { FtpLogins } from '../src/deploy/ftplogins.js';
 import { readSiteGuide } from '../src/deploy/siteguide.js';
 import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../src/deploy/stores.js';
+import { claimFtpPorts } from './ftp-ports.js';
 
 const noop = () => undefined;
 const quietLog: Record<string, unknown> = { trace: noop, debug: noop, info: noop, warn: noop, error: noop, fatal: noop };
@@ -27,8 +28,9 @@ let answer = 'Login incorrect.';
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'crs-ftplogins-'));
   writeFileSync(join(root, 'index.html'), 'v1');
-  port = 52000 + Math.floor(Math.random() * 8000);
-  ftp = new FtpSrv({ url: `ftp://127.0.0.1:${port}`, pasv_url: '127.0.0.1', pasv_min: port + 1, pasv_max: port + 200, anonymous: false, greeting: 'test', log: quietLog });
+  const { port: control, ...pasv } = await claimFtpPorts();
+  port = control;
+  ftp = new FtpSrv({ url: `ftp://127.0.0.1:${port}`, pasv_url: '127.0.0.1', ...pasv, anonymous: false, greeting: 'test', log: quietLog });
   ftp.on('login', (d: { password: string }, resolve: (o: { root: string }) => void, reject: (e: Error) => void) => {
     if (d.password === good) return resolve({ root });
     refused++;

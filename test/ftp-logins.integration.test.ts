@@ -130,25 +130,55 @@ describe('refused FTP logins', () => {
     expect(refused).toBe(4); // the first, and one every 20 minutes; the server's firewall blocks after 10
   });
 
-  it('many sites of one server that reconnect together stay below the limit of its firewall; another server is not affected', async () => {
-    let now = 0;
-    const logins = new FtpLogins(undefined, () => now);
+  describe('connecting again, several sites of one server', () => {
     const wrong = () => Promise.reject(new FTPError({ code: 530, message: '530 Login incorrect.' }));
-    const tryAll = async (host: string, n: number) => {
+    /** One try per site, all at once; how many reached the server. */
+    const tryAll = async (logins: FtpLogins, host: string, n: number, attempt: () => Promise<unknown> = wrong) => {
       let attempts = 0;
-      for (let i = 0; i < n; i++) await logins.login(FtpLogins.id(host, `u${i}`, 'old'), () => (attempts++, wrong())).catch(() => undefined);
+      await Promise.allSettled(Array.from({ length: n }, (_, i) => logins.login(FtpLogins.id(host, `u${i}`, 'old'), () => (attempts++, attempt()))));
       return attempts;
     };
-    expect(await tryAll('a:21', 4)).toBe(4);
-    let total = 4;
-    for (; now < 3_600_000; now += 60_000) {
-      for (let i = 0; i < 4; i++) logins.reconnect('a:21', `u${i}`); // all freed before any is tried
-      total += await tryAll('a:21', 4);
-    }
-    expect(total).toBe(5);
-    expect(await tryAll('b:21', 1)).toBe(1);
-    logins.reconnect('b:21', 'u0');
-    expect(await tryAll('b:21', 1)).toBe(1);
+    const reconnectAll = (logins: FtpLogins, host: string, n: number) => {
+      for (let i = 0; i < n; i++) logins.reconnect(host, `u${i}`);
+    };
+
+    it('extra tries never bring the server above five refusals, also when tried much later; another server is not affected', async () => {
+      let now = 0;
+      const logins = new FtpLogins(undefined, () => now);
+      let total = await tryAll(logins, 'a:21', 4);
+      for (; now < 3_600_000; now += 60_000) {
+        reconnectAll(logins, 'a:21', 4);
+        if (now >= 2_400_000) total += await tryAll(logins, 'a:21', 4);
+      }
+      expect(total).toBe(5);
+      expect(await tryAll(logins, 'b:21', 1)).toBe(1);
+      logins.reconnect('b:21', 'u0');
+      expect(await tryAll(logins, 'b:21', 1)).toBe(1);
+    });
+
+    it('every site of a repaired service works again after one reconnect', async () => {
+      const logins = new FtpLogins();
+      await tryAll(logins, 'a:21', 4);
+      reconnectAll(logins, 'a:21', 4);
+      for (let i = 0; i < 4; i++) await logins.login(FtpLogins.id('a:21', `u${i}`, 'old'), async () => undefined);
+    });
+  });
+
+  it('connecting again too early does not make the wait longer, and no answer from the server costs nothing', async () => {
+    let now = 0;
+    const logins = new FtpLogins(undefined, () => now);
+    const [host, id] = [`127.0.0.1:${port}`, FtpLogins.id(`127.0.0.1:${port}`, 'u', 'old')];
+    await expect(read(logins)).rejects.toMatchObject(loginRefused);
+    now = 3_000_000;
+    logins.reconnect(host, 'u');
+    await expect(logins.login(id, () => Promise.reject(new Error('connect ECONNREFUSED')))).rejects.toThrow('ECONNREFUSED');
+    await expect(read(logins)).rejects.toMatchObject(loginRefused); // the extra try is still there, and is refused
+    expect(refused).toBe(2);
+    good = 'old';
+    now = 3_599_999;
+    await expect(read(logins)).rejects.toMatchObject(loginRefused);
+    now = 3_600_000;
+    expect(await read(logins)).toBe('v1');
   });
 
   it('a login that worked and is then refused stops as well', async () => {

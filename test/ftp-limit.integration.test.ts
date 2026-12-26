@@ -13,6 +13,7 @@ import { readDeployMarker } from '../src/deploy/deploymarker.js';
 import { readSiteGuide } from '../src/deploy/siteguide.js';
 import { SITE_GUIDE } from '../src/deploy/paths.js';
 import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../src/deploy/stores.js';
+import { claimFtpPorts } from './ftp-ports.js';
 
 /**
  * A real FTP server behind a proxy that counts control connections and can refuse or cut them, the way a hosting
@@ -40,8 +41,8 @@ let lose: ((answer: string) => boolean) | null = null;
 let cut: ((command: string) => boolean) | null = null;
 
 beforeAll(async () => {
-  const back = 41000 + Math.floor(Math.random() * 10000);
-  ftp = new FtpSrv({ url: `ftp://127.0.0.1:${back}`, pasv_url: '127.0.0.1', pasv_min: back + 1, pasv_max: back + 400, anonymous: false, greeting: 'test', log: quietLog });
+  const { port: back, ...pasv } = await claimFtpPorts();
+  ftp = new FtpSrv({ url: `ftp://127.0.0.1:${back}`, pasv_url: '127.0.0.1', ...pasv, anonymous: false, greeting: 'test', log: quietLog });
   ftp.on('login', (_: unknown, resolve: (o: { root: string }) => void) => resolve({ root }));
   await ftp.listen();
   proxy = createServer((c: Socket) => {

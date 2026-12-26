@@ -10,6 +10,7 @@ import { FtpSiteFs, type FtpSiteConfig } from '../src/deploy/ftpfs.js';
 import { FtpSlots } from '../src/deploy/ftplimit.js';
 import { FtpLogins } from '../src/deploy/ftplogins.js';
 import { ConnectTimer } from '../src/deploy/ftptiming.js';
+import { claimFtpPorts } from './ftp-ports.js';
 
 const noop = () => undefined;
 const quietLog: Record<string, unknown> = { trace: noop, debug: noop, info: noop, warn: noop, error: noop, fatal: noop };
@@ -23,8 +24,9 @@ let lines: string[];
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'crs-ftptiming-'));
   writeFileSync(join(root, 'index.html'), 'v1');
-  port = 43000 + Math.floor(Math.random() * 8000);
-  ftp = new FtpSrv({ url: `ftp://127.0.0.1:${port}`, pasv_url: '127.0.0.1', pasv_min: port + 1, pasv_max: port + 200, anonymous: false, greeting: 'test', log: quietLog });
+  const { port: control, ...pasv } = await claimFtpPorts();
+  port = control;
+  ftp = new FtpSrv({ url: `ftp://127.0.0.1:${port}`, pasv_url: '127.0.0.1', ...pasv, anonymous: false, greeting: 'test', log: quietLog });
   ftp.on('login', (d: { password: string }, resolve: (o: { root: string }) => void, reject: (e: Error) => void) =>
     d.password === 'pw' ? resolve({ root }) : reject(Object.assign(new Error('Login incorrect.'), { code: 530 })));
   await ftp.listen();

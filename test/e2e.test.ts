@@ -130,8 +130,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await new Promise((r) => server.close(r));
-  await pool.query(`DROP SCHEMA ${schema} CASCADE`);
-  await pool.end();
+  await pool.end(); // waits for queries still running: dropping the schema under one can deadlock
+  const admin = new pg.Pool({ connectionString: DB });
+  await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+  await admin.end();
 });
 
 /** Raw JSON-RPC call to /mcp (stateless server: no initialize needed). */

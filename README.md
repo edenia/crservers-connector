@@ -53,9 +53,9 @@ Para dueños de negocios y profesionales con hospedaje en CR Servers que ya usan
 
 | Puede | No puede |
 |---|---|
-| Leer y editar los archivos de **un** sitio que usted eligió | Ver ni cambiar su correo, DNS, bases de datos o facturación |
+| Leer y editar los archivos de los sitios que usted eligió | Ver ni cambiar su correo, DNS, bases de datos o facturación |
 | Publicar páginas, estilos, imágenes, videos y documentos | Subir código de servidor (PHP), archivos ocultos ni configuración del servidor |
-| Deshacer cualquiera de sus últimas publicaciones | Tocar sus otros sitios |
+| Deshacer cualquiera de sus últimas publicaciones | Tocar los sitios que usted no eligió |
 | Mostrarle el historial de cambios | Publicar sin una vista previa del cambio exacto |
 
 Usted puede quitarle el acceso al asistente cuando quiera.

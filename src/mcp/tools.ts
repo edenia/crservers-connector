@@ -589,10 +589,18 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
     { title: 'Delete files in draft', description: 'Marks files for deletion and saves that to the draft stored on CR Servers. The files are deleted from the live site only when the draft is published.', inputSchema: { changeset_id: z.string(), paths: z.array(z.string()).min(1).max(500) }, annotations: DRAFT },
     (a) =>
       run({ changesetId: a.changeset_id }, async ({ site, by }, fs) => {
-        const refused = refuseOtherSites(site, a.paths);
+        // A subdomain created after the draft was written: its files can't be published from here, so they may leave the draft.
+        const foreign = a.paths.filter((p) => protectedDir(site, normalizeSitePath(p)));
+        // Connect first when it is needed: a server that can't be reached must not leave half of the call done.
+        const live = foreign.length < a.paths.length ? await fs() : undefined;
+        const taken = foreign.length ? await deps.core.unstage(a.changeset_id, site.id, foreign, await by()) : [];
+        const rest = a.paths.filter((p) => !taken.includes(normalizeSitePath(p)));
+        const refused = refuseOtherSites(site, rest);
         if (refused) return refused;
-        const results = await deps.core.deleteFiles(a.changeset_id, site.id, await fs(), a.paths, await by());
-        return ok(`${results.filter((r) => r.ok).length} marcados para borrar. / marked for deletion.`, { results });
+        const results = [...taken.map((path) => ({ path, ok: true })), ...(live ? await deps.core.deleteFiles(a.changeset_id, site.id, live, rest, await by()) : [])];
+        const out = taken.length ? `${taken.length} fuera del borrador; el sitio publicado no cambia. / taken out of the draft; the live site is not changed. ` : '';
+        const marked = results.filter((r) => r.ok).length - taken.length;
+        return ok(marked || !taken.length ? `${out}${marked} marcados para borrar. / marked for deletion.` : out.trim(), { results });
       })(),
   );
 

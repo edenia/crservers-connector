@@ -258,6 +258,42 @@ describe('a refused connection is never a missing file', () => {
   });
 });
 
+describe('big drafts', () => {
+  const names = Array.from({ length: 40 }, (_, i) => `f${i}.html`);
+  const files = [...names.map((n) => `nueva/fotos/${n}`), ...names.map((n) => `assets/${n}`)].map((path) => ({ path, content: Buffer.from('new') }));
+
+  it('looks each folder up once instead of once per file, in folders that exist and in new ones', async () => {
+    const core = newCore();
+    const fs = site();
+    const d = await core.startDraft('s', fs, 'test');
+    let listings = 0;
+    cut = (cmd) => (/^(MLSD|LIST)/i.test(cmd) && listings++, false);
+    expect((await core.writeFiles(d.id, 's', fs, files)).every((r) => r.ok)).toBe(true);
+    expect((await core.preview(d.id, 's', fs)).added).toHaveLength(80);
+    expect(listings).toBeLessThan(30); // 320 with one lookup per file
+    await core.publish(d.id, 's', fs, 'test');
+    expect([live('nueva/fotos/f0.html'), live('assets/f39.html')]).toEqual(['new', 'new']);
+    await fs.close();
+  });
+
+  it('still sees files that others add, change or remove after the draft looked', async () => {
+    const core = newCore();
+    const fs = site();
+    const d = await core.startDraft('s', fs, 'test');
+    await core.writeFiles(d.id, 's', fs, [...files, { path: 'index.html', content: Buffer.from('v2') }, { path: 'old.html', content: Buffer.from('v2') }]);
+    expect((await core.preview(d.id, 's', fs)).conflicts).toEqual([]);
+    mkdirSync(join(root, 'nueva', 'fotos'), { recursive: true });
+    writeFileSync(join(root, 'nueva', 'fotos', 'f3.html'), 'someone else');
+    writeFileSync(join(root, 'index.html'), 'someone else');
+    rmSync(join(root, 'old.html'));
+    const conflicts = ['index.html', 'nueva/fotos/f3.html', 'old.html'];
+    await expect(core.publish(d.id, 's', fs, 'test')).rejects.toMatchObject({ code: 'conflict', paths: conflicts });
+    expect((await core.preview(d.id, 's', fs)).conflicts).toEqual(conflicts);
+    expect(live('nueva/fotos/f3.html')).toBe('someone else');
+    await fs.close();
+  });
+});
+
 describe('publish and undo when the server refuses mid-way', () => {
   it('a refusal during the publish check cannot lead an undo to delete a file the client had', async () => {
     const core = newCore();

@@ -107,9 +107,16 @@ export class SiteRepo {
     return toSite(r.rows[0]);
   }
 
-  /** The hosting layout as the client area saw it at this connection (subdomains can come and go). */
-  async setLayout(siteId: string, kind: SiteKind, protectedDirs: string[]): Promise<void> {
-    await this.pool.query('UPDATE sites SET kind = $2, protected_dirs = $3, layout_checked_at = now() WHERE id = $1', [siteId, kind, protectedDirs]);
+  /**
+   * The hosting layout as the client area saw it at this connection (subdomains can come and go).
+   * `ifStill`: store it only if the layout wasn't confirmed again since that time (null: never confirmed).
+   */
+  async setLayout(siteId: string, kind: SiteKind, protectedDirs: string[], ifStill?: Date | null): Promise<void> {
+    await this.pool.query(
+      `UPDATE sites SET kind = $2, protected_dirs = $3, layout_checked_at = now()
+       WHERE id = $1 AND ($4 OR date_trunc('milliseconds', layout_checked_at) IS NOT DISTINCT FROM $5::timestamptz)`,
+      [siteId, kind, protectedDirs, ifStill === undefined, ifStill ?? null],
+    );
   }
 
   /** Every site of the service (lifecycle events apply to the whole hosting service). */

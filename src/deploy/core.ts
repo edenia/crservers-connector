@@ -156,13 +156,15 @@ function fingerprint(e: SiteEntry): string {
 /** Someone else changed a live file between the publish check and the moment to replace it. */
 class ChangedMeanwhile extends DeployError {}
 
-/** Above this many files, the last look before replacing a file may use a listing up to LISTING_REUSE_MS old. */
+/** Above this many files, the last look before replacing a file may use a listing up to LISTING_REUSE_MS old. Drafts and the
+ * conflict checks always may: before anything goes live, every file is compared once more. */
 const BIG_PUBLISH_FILES = 30;
 const LISTING_REUSE_MS = 1_000;
 
 /** Looks files up in listings of their folders, and uses a listing again while it is younger than `reuseMs`. */
 class Listings {
-  private readonly dirs = new Map<string, { at: number; files: Map<string, SiteEntry> }>();
+  /** null: the folder isn't there. */
+  private readonly dirs = new Map<string, { at: number; entries: Map<string, SiteEntry> | null }>();
 
   constructor(
     private readonly fs: SiteFs,
@@ -171,18 +173,31 @@ class Listings {
 
   async stat(path: string): Promise<SiteEntry | null> {
     if (!this.reuseMs) return this.fs.stat(path);
-    const dir = dirOf(path);
-    let l = this.dirs.get(dir);
-    if (!l || Date.now() - l.at >= this.reuseMs) {
-      const at = Date.now();
-      try {
-        l = { at, files: new Map((await this.fs.list(dir)).filter((e) => e.type === 'file').map((e) => [e.path, e])) };
-      } catch {
-        return this.fs.stat(path); // it tells a missing folder from a failed connection
-      }
-      this.dirs.set(dir, l);
+    let entries: Map<string, SiteEntry> | null;
+    try {
+      entries = await this.folder(dirOf(path));
+    } catch (e) {
+      if (unreachable(e)) throw e; // as fs.stat: no second try against a server that refuses
+      return this.fs.stat(path); // it decides what the failure means
     }
-    return l.files.get(path) ?? null;
+    const e = entries?.get(path);
+    return e?.type === 'file' ? e : null;
+  }
+
+  private async folder(dir: string): Promise<Map<string, SiteEntry> | null> {
+    const known = this.dirs.get(dir);
+    if (known && Date.now() - known.at < this.reuseMs) return known.entries;
+    const at = Date.now();
+    let entries: Map<string, SiteEntry> | null;
+    try {
+      entries = new Map((await this.fs.list(dir)).map((e) => [e.path, e]));
+    } catch (e) {
+      // Not there only if the folder above lists without it; a failed connection says nothing.
+      if (!dir || unreachable(e) || (await this.folder(dirOf(dir)))?.has(dir)) throw e;
+      entries = null;
+    }
+    this.dirs.set(dir, { at, entries });
+    return entries;
   }
 }
 
@@ -287,9 +302,9 @@ export class DeployCore {
   }
 
   /** Records the base of a path the first time the draft touches it (conflict check). */
-  private async touch(d: Draft, fs: SiteFs, path: string, baseHash?: string): Promise<void> {
+  private async touch(d: Draft, fs: SiteFs, path: string, baseHash?: string, look: Pick<SiteFs, 'stat'> = fs): Promise<void> {
     if (d.base.has(path)) return;
-    const st = await fs.stat(path);
+    const st = await look.stat(path);
     const startFp = d.startFingerprints.get(path);
     const nowFp = st ? fingerprint(st) : undefined;
     if (startFp !== nowFp) d.earlyConflicts.add(path);
@@ -313,6 +328,7 @@ export class DeployCore {
     const change: DraftChange = { v: d.version + 1, at: this.now().toISOString(), by };
     const results: { path: string; ok: boolean; error?: string }[] = [];
     let down: string | undefined;
+    const look = new Listings(fs, LISTING_REUSE_MS);
     for (const f of files) {
       let path = f.path;
       if (down) {
@@ -327,7 +343,7 @@ export class DeployCore {
         const prev = d.writes.get(path)?.length ?? 0;
         if (this.draftBytes(d) - prev + f.content.length > this.maxDraftBytes) throw new DeployError('limit', 'Draft size limit reached');
         if (!d.writes.has(path) && !d.deletes.has(path) && d.base.size >= this.maxDraftFiles) throw new DeployError('limit', 'Draft file count limit reached');
-        await this.touch(d, fs, path, f.baseHash);
+        await this.touch(d, fs, path, f.baseHash, look);
         d.writes.set(path, f.content);
         d.deletes.delete(path);
         d.skeletonDeletes.delete(path);
@@ -353,6 +369,7 @@ export class DeployCore {
     const change: DraftChange = { v: d.version + 1, at: this.now().toISOString(), by };
     const results: { path: string; ok: boolean; error?: string }[] = [];
     let down: string | undefined;
+    const look = new Listings(fs, LISTING_REUSE_MS);
     for (const raw of paths) {
       let path = raw;
       if (down) {
@@ -362,9 +379,9 @@ export class DeployCore {
       try {
         path = normalizeSitePath(raw);
         assertWritable(path);
-        const existsLive = (await fs.stat(path)) !== null;
+        const existsLive = (await look.stat(path)) !== null;
         if (!existsLive && !d.writes.has(path)) throw new DeployError('not_found', 'File does not exist');
-        await this.touch(d, fs, path);
+        await this.touch(d, fs, path, undefined, look);
         d.writes.delete(path);
         if (existsLive) d.deletes.add(path);
         d.skeletonDeletes.delete(path);
@@ -491,8 +508,9 @@ export class DeployCore {
   private async conflicts(d: Draft, fs: SiteFs): Promise<{ conflicts: string[]; live: Map<string, Buffer | null> }> {
     const conflicts = new Set(d.earlyConflicts);
     const live = new Map<string, Buffer | null>();
+    const look = new Listings(fs, LISTING_REUSE_MS);
     for (const [path, base] of d.base) {
-      const st = await fs.stat(path);
+      const st = await look.stat(path);
       const cur = st ? await fs.read(path) : null;
       live.set(path, cur);
       if ((cur ? sha256(cur) : null) !== base) conflicts.add(path);
@@ -613,8 +631,9 @@ export class DeployCore {
 
       const live = new Map<string, Buffer | null>();
       const drift: string[] = [];
+      const look = new Listings(fs, LISTING_REUSE_MS);
       for (const [path, want] of expected) {
-        const st = await fs.stat(path);
+        const st = await look.stat(path);
         const cur = st ? await fs.read(path) : null;
         live.set(path, cur);
         const now = cur ? sha256(cur) : null;

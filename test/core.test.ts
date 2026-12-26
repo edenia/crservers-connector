@@ -328,6 +328,56 @@ describe('publish', () => {
       expect(noTemps()).toEqual([]);
     });
 
+    describe('saved again with the same size in the same second', () => {
+      const SECOND = '2027-01-01T00:00:00.000Z';
+      const put = (path: string, text: string, modified: string) => void fs.files.set(path, { data: b(text), modified });
+
+      it.each(['replaced', 'deleted'] as const)('a file to be %s is compared by content', async (how) => {
+        put('b.html', 'before', SECOND);
+        const d = await core.startDraft(SITE, fs);
+        await core.writeFiles(d.id, SITE, fs, [{ path: 'a.html', content: b('new page') }]);
+        if (how === 'replaced') await core.writeFiles(d.id, SITE, fs, [{ path: 'b.html', content: b('v2') }]);
+        else await core.deleteFiles(d.id, SITE, fs, ['b.html']);
+        await core.preview(d.id, SITE, fs);
+        fs.failOn = (op, p) => {
+          if (op === 'rename' && p.endsWith('a.html')) put('b.html', 'CLIENT', SECOND); // after every file was compared
+          return false;
+        };
+        await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['b.html'] });
+        expect(fs.text('b.html')).toBe('CLIENT');
+        expect(fs.files.has('a.html')).toBe(false);
+        expect(noTemps()).toEqual([]);
+      });
+
+      it('in a publish that only deletes', async () => {
+        const now = new Date().toISOString();
+        put('b.html', 'before', now);
+        const d = await core.startDraft(SITE, fs);
+        await core.deleteFiles(d.id, SITE, fs, ['assets/a.css', 'b.html']);
+        await core.preview(d.id, SITE, fs);
+        fs.failOn = (op, p) => {
+          if (op === 'remove' && p === 'assets/a.css') put('b.html', 'CLIENT', now);
+          return false;
+        };
+        await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['b.html'] });
+        expect(fs.text('b.html')).toBe('CLIENT');
+        expect(fs.text('assets/a.css')).toBe('a{}');
+      });
+
+      it('older files are not downloaded a second time', async () => {
+        const d = await draft();
+        let live = false;
+        let reads = 0;
+        fs.failOn = (op) => {
+          if (op === 'rename') live = true;
+          if (live && op === 'read') reads++;
+          return false;
+        };
+        await core.publish(d.id, SITE, fs, 't');
+        expect(reads).toBe(0);
+      });
+    });
+
     /** Runs `act` right before the publish compares `path` again (the read after the uploads). */
     const beforeCompare = (path: string, act: () => void) => {
       let uploaded = false;
@@ -416,16 +466,19 @@ describe('publish', () => {
       const list = fs.list.bind(fs);
       let live = false;
       let lists = 0;
+      let before = 0;
       fs.failOn = (op) => {
         if (op === 'rename') live = true;
         return false;
       };
       fs.list = async (dir) => {
         if (live) lists++;
+        else before++;
         return list(dir);
       };
       await core.publish(d.id, SITE, fs, 't');
       expect(lists).toBeLessThan(20);
+      expect(before).toBeLessThan(20);
       const d2 = await make('newer');
       duringUpload(() => fs.put('p150.html', 'by the client'));
       await expect(core.publish(d2.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['p150.html'] });

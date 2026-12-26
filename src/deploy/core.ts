@@ -208,6 +208,24 @@ function unreachable(e: unknown): boolean {
   return e instanceof DeployError && (e.code === 'unavailable' || e.code === 'login_refused');
 }
 
+/** For a publish that only deletes: a file saved this recently, by our own clock, is compared again. */
+const RECENT_MS = 10_000;
+const ISO_DATE = /^\d{4}-\d\d-\d\dT/;
+
+/** The newest date among our own uploads, by the server's clock. Undefined without uploads or exact dates. */
+function lastSaved(uploads: (SiteEntry | null)[]): string | undefined {
+  return uploads.flatMap((e) => (e && ISO_DATE.test(e.modified) ? [e.modified] : [])).sort().at(-1);
+}
+
+/**
+ * Listings give dates to the second, so a save with the same size in the second of the comparison would look like no
+ * change at all. That is only possible for a file as new as our uploads (`since`), which ended just before it.
+ * A server without exact dates: always possible.
+ */
+function sameSecond(st: SiteEntry, since: string): boolean {
+  return !ISO_DATE.test(st.modified) || st.modified >= since;
+}
+
 /** A refused login keeps its own code, because "try again" is the wrong advice for it. Only for failures that left nothing changed. */
 function failureCode(e: unknown): DeployErrorCode {
   return e instanceof DeployError && e.code === 'login_refused' ? e.code : 'publish_failed';
@@ -727,7 +745,10 @@ export class DeployCore {
 
     // Phase 1: temporary uploads.
     const temps: [tmp: string, path: string][] = [];
-    /** Size and date of each live file when its content was last compared: the same again means no new download. */
+    /**
+     * Size and date of each live file when its content was last compared: the same again means no new download.
+     * Not kept for a file saved in the very second of that comparison (see `sameSecond`).
+     */
     const seen = new Map<string, string | null>();
     try {
       for (const [path, data] of writes) {
@@ -738,10 +759,13 @@ export class DeployCore {
       // Everything is compared before the first file goes live, so a file saved meanwhile rarely needs a rollback.
       // One listing per folder is enough here: a file saved after it has another size or date at the last look below.
       const listed = new Listings(fs, Infinity);
+      const uploads: (SiteEntry | null)[] = [];
+      for (const [tmp] of temps) uploads.push(await listed.stat(tmp)); // one by one: together, each would list the folder
+      const since = lastSaved(uploads) ?? new Date(this.now().getTime() - RECENT_MS).toISOString();
       for (const path of touched) {
         const st = await listed.stat(path);
         if (st || !deletes.has(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause, deletes.has(path));
-        seen.set(path, st && fingerprint(st));
+        if (!st || !sameSecond(st, since)) seen.set(path, st && fingerprint(st));
       }
     } catch (e) {
       await this.removeQuietly(fs, temps.map(([t]) => t));

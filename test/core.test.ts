@@ -373,6 +373,28 @@ describe('publish', () => {
       expect(fs.files.has('old.html')).toBe(false);
     });
 
+    it('a page the draft deletes too, gone at the deletion itself, is no conflict and never comes back', async () => {
+      for (const fails of [false, true]) {
+        fs.put('index.html', 'v1');
+        fs.put('old.html', 'old');
+        fs.put('zz.html', 'zz');
+        const d = await core.startDraft(SITE, fs);
+        await core.writeFiles(d.id, SITE, fs, [{ path: 'index.html', content: b('v2') }]);
+        await core.deleteFiles(d.id, SITE, fs, ['old.html', 'zz.html']);
+        await core.preview(d.id, SITE, fs);
+        fs.failOn = (op, p) => {
+          if (op === 'remove' && p === 'old.html') return fs.files.delete('old.html');
+          return fails && op === 'remove' && p === 'zz.html';
+        };
+        const publish = core.publish(d.id, SITE, fs, 't');
+        if (fails) await expect(publish).rejects.toMatchObject({ code: 'publish_failed', message: expect.stringContaining('rolled back') });
+        else await publish;
+        fs.failOn = null;
+        expect(fs.files.has('old.html')).toBe(false);
+        expect(fs.text('index.html')).toBe(fails ? 'v1' : 'v2');
+      }
+    });
+
     it('a page the draft deletes and the client deletes too is no conflict', async () => {
       const d = await draft();
       duringUpload(() => void fs.files.delete('old.html'));

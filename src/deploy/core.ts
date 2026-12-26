@@ -772,7 +772,12 @@ export class DeployCore {
         if (!st) continue;
         if (fingerprint(st) !== seen.get(path) && !(await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause, true))) continue;
         attempted.add(path);
-        await fs.remove(path);
+        try {
+          await fs.remove(path);
+        } catch (e) {
+          if (unreachable(e) || (await fs.stat(path))) throw e;
+          attempted.delete(path); // someone else deleted it since the last look: done, and not ours to put back
+        }
       }
       // Without this record nobody could undo the publish, so a failure here rolls back as well.
       recording = true;

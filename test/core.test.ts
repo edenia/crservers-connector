@@ -328,6 +328,51 @@ describe('publish', () => {
       expect(noTemps()).toEqual([]);
     });
 
+    /** Runs `act` right before the publish compares `path` again (the read after the uploads). */
+    const beforeCompare = (path: string, act: () => void) => {
+      let uploaded = false;
+      fs.failOn = (op, p) => {
+        if (op === 'write') uploaded = true;
+        if (uploaded && op === 'read' && p === path) {
+          fs.failOn = null;
+          act();
+        }
+        return false;
+      };
+    };
+
+    it('deleted by the client between the listing and the comparison: a conflict, not a failed upload', async () => {
+      const d = await draft();
+      beforeCompare('index.html', () => void fs.files.delete('index.html'));
+      await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['index.html'], message: expect.stringContaining('Nothing was published') });
+      expect(fs.files.has('index.html')).toBe(false);
+      expect(fs.text('old.html')).toBe('old');
+      expect(noTemps()).toEqual([]);
+    });
+
+    it('a page the draft deletes too, gone at that moment, is no conflict', async () => {
+      const d = await draft();
+      beforeCompare('old.html', () => void fs.files.delete('old.html'));
+      await core.publish(d.id, SITE, fs, 't');
+      expect(fs.text('index.html')).toBe('v2');
+    });
+
+    it('a page the draft deletes too, gone during the last look, is no conflict', async () => {
+      const d = await draft();
+      let live = false;
+      fs.failOn = (op, p) => {
+        if (op === 'rename' && !live) {
+          live = true;
+          fs.put('old.html', 'old'); // saved again, unchanged: its date differs, so it is compared once more
+        }
+        if (live && op === 'read' && p === 'old.html') fs.files.delete('old.html');
+        return false;
+      };
+      await core.publish(d.id, SITE, fs, 't');
+      expect(fs.text('index.html')).toBe('v2');
+      expect(fs.files.has('old.html')).toBe(false);
+    });
+
     it('a page the draft deletes and the client deletes too is no conflict', async () => {
       const d = await draft();
       duringUpload(() => void fs.files.delete('old.html'));

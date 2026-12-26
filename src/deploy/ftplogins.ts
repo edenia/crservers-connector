@@ -9,7 +9,7 @@ import { DeployError } from './core.js';
  * site and every port. The connector reaches all sites from one address, so one site's outdated password could cut
  * off all of them. After a refusal the same login is not tried again until its password changes, or for
  * LOGIN_RETRY_MS (a suspended account comes back with the same password), or until the client area says the service
- * is active again. A login that hasn't worked in the last LOGIN_TRUST_MS is tried by one call at a time; the others
+ * is active again, or until the owner connects an app again (support restored the same password: nothing else says so). A login that hasn't worked in the last LOGIN_TRUST_MS is tried by one call at a time; the others
  * wait for its result.
  */
 export const LOGIN_RETRY_MS = 3_600_000;
@@ -35,12 +35,17 @@ function isRefusal(e: unknown): boolean {
   return e instanceof FTPError && e.code === 530 && !/maximum|too many|connections/i.test(e.message);
 }
 
+/** How often connecting again may free one account's refused login: each time costs one more refusal if it is still wrong. */
+export const RECONNECT_EVERY_MS = 1_200_000;
+
 type State = { is: 'works'; at: number } | { is: 'refused'; until: number } | { is: 'trying'; result: Promise<unknown> };
 
 export class FtpLogins {
   private readonly logins = new Map<string, State>();
   /** Accounts (server and user) that came back: when, and how many refusals may still count for the short time. */
   private readonly back = new Map<string, { at: number; short: number }>();
+  /** Accounts whose refused login was freed by connecting again, and when. */
+  private readonly reconnected = new Map<string, number>();
 
   constructor(
     private readonly retryMs = LOGIN_RETRY_MS,
@@ -57,6 +62,18 @@ export class FtpLogins {
     for (const [k, b] of this.back) if (this.now() - b.at >= BACK_MS) this.back.delete(k);
     this.back.set(`${host} ${user}`, { at: this.now(), short: BACK_SHORT });
     for (const [id, s] of this.logins) if (s.is === 'refused' && id.startsWith(`${host} ${user} `)) this.logins.delete(id);
+  }
+
+  /** The owner connected an app to this site again: a refused login may be tried once more, at most every RECONNECT_EVERY_MS. */
+  reconnect(host: string, user: string): void {
+    const account = `${host} ${user}`;
+    for (const [k, at] of this.reconnected) if (this.now() - at >= RECONNECT_EVERY_MS) this.reconnected.delete(k);
+    if (this.reconnected.has(account)) return;
+    for (const [id, s] of this.logins) {
+      if (s.is !== 'refused' || !id.startsWith(`${account} `)) continue;
+      this.logins.delete(id);
+      this.reconnected.set(account, this.now());
+    }
   }
 
   /** Throws when the server refused this login recently. */

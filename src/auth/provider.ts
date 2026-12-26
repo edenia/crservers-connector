@@ -7,6 +7,7 @@ import type { OAuthClientInformationFull, OAuthTokenRevocationRequest, OAuthToke
 import { InvalidGrantError, InvalidTargetError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { hashToken, newRef, randomToken, safeEqual } from '../crypto.js';
 import type { SupportLog } from '../db/support.js';
+import { ftpLogins, type FtpLogins } from '../deploy/ftplogins.js';
 import type { SiteRepo } from '../sites.js';
 import type { ClientAreaApi, ClientAreaSite } from './clientarea.js';
 import { isLoopbackRedirect, type PgClientsStore } from './clients.js';
@@ -38,6 +39,7 @@ export interface ProviderDeps {
   reqKey: Buffer;
   /** Support records (src/db/support.ts): refused connections, with the reference shown to the user. */
   support?: Pick<SupportLog, 'record'>;
+  logins?: FtpLogins;
 }
 
 /** Why a consented connection was refused (logged and kept in the support records). */
@@ -163,6 +165,13 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
       if (!site || site.status !== 'active') return refuse(site ? 'site_frozen' : 'no_site_after_exchange', c.domain);
       if (c.kind) await this.d.sites.setLayout(site.id, c.kind, c.protected_dirs ?? []);
       if (!siteIds.includes(site.id)) siteIds.push(site.id);
+    }
+
+    // Support may have restored the same password on the server, which nothing tells us: connecting again tries it once more.
+    try {
+      for (const x of await this.d.sites.ftpUsersOf(siteIds)) (this.d.logins ?? ftpLogins).reconnect(x.host, x.user);
+    } catch (e) {
+      console.error(JSON.stringify({ t: new Date().toISOString(), event: 'login_retry_failed', error: (e as Error).message.slice(0, 160) }));
     }
 
     const grantId = randomUUID();

@@ -106,6 +106,30 @@ describe('refused FTP logins', () => {
     expect(await read(logins)).toBe('v1');
   });
 
+  it('connecting again tries a password that was repaired on the server at once, for that account only', async () => {
+    const logins = new FtpLogins();
+    const other = FtpLogins.id(`127.0.0.1:${port}`, 'u2', 'old');
+    await logins.login(other, () => Promise.reject(new FTPError({ code: 530, message: '530 Login incorrect.' }))).catch(() => undefined);
+    await expect(read(logins)).rejects.toMatchObject(loginRefused);
+    good = 'old'; // support restores the password the connector has
+    await expect(read(logins)).rejects.toMatchObject(loginRefused);
+    logins.reconnect(`127.0.0.1:${port}`, 'u');
+    expect(await read(logins)).toBe('v1');
+    expect(refused).toBe(1);
+    expect(() => logins.check(other)).toThrow(/contact support/);
+  });
+
+  it('connecting again and again with a password that is still wrong does not add up on the server', async () => {
+    let now = 0;
+    const logins = new FtpLogins(undefined, () => now);
+    await expect(read(logins)).rejects.toMatchObject(loginRefused);
+    for (; now < 3_600_000; now += 60_000) {
+      logins.reconnect(`127.0.0.1:${port}`, 'u');
+      await expect(read(logins)).rejects.toMatchObject(loginRefused);
+    }
+    expect(refused).toBe(4); // the first, and one every 20 minutes; the server's firewall blocks after 10
+  });
+
   it('a login that worked and is then refused stops as well', async () => {
     const logins = new FtpLogins();
     expect(await read(logins, 'new')).toBe('v1');

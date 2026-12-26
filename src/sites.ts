@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { open, seal } from './crypto.js';
 import type { FtpSiteConfig } from './deploy/ftpfs.js';
+import { NotAllowed } from './deploy/core.js';
 
 /**
  * Sites the connector can publish to: one per domain of a hosting service (main domain, secondary
@@ -49,6 +50,29 @@ export class SiteRepo {
   async byId(id: string): Promise<Site | undefined> {
     const r = await this.pool.query(`SELECT ${COLS} FROM sites WHERE id = $1`, [id]);
     return r.rows[0] && toSite(r.rows[0]);
+  }
+
+  /**
+   * Right before a publish or revert goes live: the site must still be active and the connection must still have it.
+   * Both can change after the call started, while it waits for the hosting layout or uploads. Throws NotAllowed.
+   */
+  async checkMayPublish(siteId: string, app: { grantId: string } | { clientId: string }): Promise<void> {
+    const [column, value] = 'grantId' in app ? ['g.id::text', app.grantId] : ['g.client_id::text', app.clientId];
+    let row: { status: Site['status']; connected: boolean } | undefined;
+    try {
+      row = (await this.pool.query(
+        `SELECT s.status, EXISTS (
+           SELECT 1 FROM grant_sites gs JOIN grants g ON g.id = gs.grant_id
+           WHERE gs.site_id = s.id AND g.revoked_at IS NULL AND g.permission = 'publish' AND ${column} = $2
+         ) AS connected FROM sites s WHERE s.id = $1`,
+        [siteId, value],
+      )).rows[0];
+    } catch (e) {
+      console.error(JSON.stringify({ t: new Date().toISOString(), event: 'publish_check_failed', site_id: siteId, error: (e as Error).message.slice(0, 160) }));
+      throw new NotAllowed('publish_failed', 'Could not confirm that the site is still active; nothing on the live site changed');
+    }
+    if (!row?.connected) throw new NotAllowed('disconnected', 'Nothing on the live site changed');
+    if (row.status !== 'active') throw new NotAllowed('paused', 'Nothing on the live site changed');
   }
 
   async byIds(ids: string[]): Promise<Site[]> {

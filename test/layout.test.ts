@@ -13,8 +13,9 @@ function repo(sites: Site[]) {
   return {
     byId: async (id: string) => byId.get(id),
     byService: async (n: number) => [...byId.values()].filter((s) => s.serviceId === n),
-    setLayout: async (id: string, kind: Site['kind'], dirs: string[]) => {
+    setLayout: async (id: string, kind: Site['kind'], dirs: string[], ifStill?: Date | null) => {
       const s = byId.get(id)!;
+      if (ifStill !== undefined && s.layoutCheckedAt?.getTime() !== ifStill?.getTime()) return;
       byId.set(id, { ...s, kind, protectedDirs: dirs, layoutCheckedAt: new Date() });
     },
   } as unknown as SiteRepo;
@@ -105,6 +106,17 @@ describe('layout refresh', () => {
       await new Promise((r) => setTimeout(r, 20));
       return done;
     };
+
+    it('an answer that arrives after a sign-in stored a newer layout does not replace it', async () => {
+      const r = repo([mk('a.example', 'main', ['dev'], OLD)]);
+      const area = slow();
+      const publish = new LayoutSync(r, area.ca).fresh((await r.byId('a.example'))!, true);
+      await vi.waitFor(() => expect(area.calls()).toBe(1));
+      await r.setLayout('a.example', 'main', ['dev', 'shop', 'nuevo']);
+      area.ok(); // asked before "nuevo" existed
+      expect((await publish).protectedDirs).toEqual(['dev', 'shop', 'nuevo']);
+      expect((await r.byId('a.example'))!.protectedDirs).toEqual(['dev', 'shop', 'nuevo']);
+    });
 
     it('reading and drafting use it at once and refresh it in the background', async () => {
       const r = repo([mk('a.example', 'main', ['dev'], OLD)]);

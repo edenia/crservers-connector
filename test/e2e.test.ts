@@ -1456,6 +1456,17 @@ describe('several sites per hosting service and per connection', () => {
     await c.close();
   });
 
+  it('a layout answer is stored only if none was stored since it was asked for', async () => {
+    const site = (await sitesRepo.byAccount(88))!;
+    await sitesRepo.setLayout(site.id, site.kind, ['dev', 'nuevo']); // a sign-in, meanwhile
+    await sitesRepo.setLayout(site.id, site.kind, ['viejo'], new Date(0));
+    await sitesRepo.setLayout(site.id, site.kind, ['viejo'], null);
+    const now = (await sitesRepo.byId(site.id))!;
+    expect(now.protectedDirs).toEqual(['dev', 'nuevo']);
+    await sitesRepo.setLayout(site.id, site.kind, site.protectedDirs, now.layoutCheckedAt);
+    expect((await sitesRepo.byId(site.id))!.protectedDirs).toEqual(site.protectedDirs);
+  });
+
   it('a subdomain created after connecting is protected without reconnecting', async () => {
     const c = await mcpClient(token);
     // Drafted while "shop" was still an ordinary folder of main.example.
@@ -1463,6 +1474,8 @@ describe('several sites per hosting service and per connection', () => {
     expect((await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'shop/index.html', content: 'tienda' }] })).isError).toBe(false);
     expect((await call(c, 'preview_changeset', { changeset_id: d.changeset_id })).isError).toBe(false);
 
+    // The preview started a layout refresh in the background: let it finish, or the publish would use its older answer.
+    await new Promise((r) => setTimeout(r, 150));
     // The client then creates shop.main.example in the panel: its folder is inside main.example.
     layouts.set(88, [
       { domain: 'main.example', kind: 'main', protected_dirs: ['dev', 'shop'] },
@@ -1476,6 +1489,19 @@ describe('several sites per hosting service and per connection', () => {
     expect(siteFs.files.has('shop/index.html')).toBe(false);
     expect((await sitesRepo.byAccount(88))!.protectedDirs).toEqual(['dev', 'shop']);
     expect((await call(c, 'get_site_info', { site: 'main.example' })).data.other_site_folders).toEqual(['dev', 'shop']);
+
+    // The files can be taken out of the draft, and the rest is published. A file it doesn't hold stays refused.
+    expect((await call(c, 'delete_files', { changeset_id: d.changeset_id, paths: ['shop/index.html', 'shop/other.html'] })).text).toContain('shop/');
+    const out = await call(c, 'delete_files', { changeset_id: d.changeset_id, paths: ['shop/index.html'] });
+    expect(out.isError).toBe(false);
+    expect(out.text).toContain('taken out of the draft');
+    expect(out.text).not.toContain('marked for deletion');
+    expect(out.data.results).toEqual([{ path: 'shop/index.html', ok: true }]);
+    await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'resto.html', content: 'ok' }] });
+    expect((await call(c, 'preview_changeset', { changeset_id: d.changeset_id })).data).toMatchObject({ added: expect.arrayContaining(['resto.html']), deleted: [] });
+    expect((await call(c, 'publish', { changeset_id: d.changeset_id })).isError).toBe(false);
+    expect(siteFs.files.has('shop/index.html')).toBe(false);
+    expect(siteFs.text('resto.html')).toBe('ok');
 
     // New drafts can't touch it either.
     const { data: d2 } = await call(c, 'start_changeset', { site: 'main.example' });

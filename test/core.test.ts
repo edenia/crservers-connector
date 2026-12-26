@@ -119,6 +119,45 @@ describe('drafts and reads', () => {
   });
 });
 
+describe('someone saves a file while the draft or the preview is working', () => {
+  /** Runs `act` once, while `path` is being read. */
+  const during = (path: string, act: () => void) => {
+    fs.failOn = (op, p) => {
+      if (op === 'read' && p === path) {
+        fs.failOn = null;
+        act();
+      }
+      return false;
+    };
+  };
+
+  it.each(['write', 'delete'] as const)('a file saved after its folder was looked at is a conflict (%s)', async (how) => {
+    fs.put('b.html', 'b');
+    const d = await core.startDraft(SITE, fs);
+    during('index.html', () => fs.put('b.html', 'saved by the client'));
+    if (how === 'write') await core.writeFiles(d.id, SITE, fs, [{ path: 'index.html', content: b('v2') }, { path: 'b.html', content: b('v2') }]);
+    else await core.deleteFiles(d.id, SITE, fs, ['index.html', 'b.html']);
+    expect((await core.preview(d.id, SITE, fs)).conflicts).toEqual(['b.html']);
+    await expect(core.publish(d.id, SITE, fs, 'test')).rejects.toMatchObject({ code: 'conflict' });
+    expect(fs.text('b.html')).toBe('saved by the client');
+  });
+
+  it('a file removed while the preview compares is a conflict, not a failure', async () => {
+    const d = await core.startDraft(SITE, fs);
+    await core.writeFiles(d.id, SITE, fs, [{ path: 'index.html', content: b('v2') }, { path: 'old.html', content: b('v2') }]);
+    during('index.html', () => fs.files.delete('old.html'));
+    expect((await core.preview(d.id, SITE, fs)).conflicts).toEqual(['old.html']);
+  });
+
+  it('a new file that someone else creates meanwhile is a conflict', async () => {
+    const d = await core.startDraft(SITE, fs);
+    during('index.html', () => fs.put('new.html', 'theirs'));
+    await core.writeFiles(d.id, SITE, fs, [{ path: 'index.html', content: b('v2') }, { path: 'new.html', content: b('mine') }]);
+    expect((await core.preview(d.id, SITE, fs)).conflicts).toEqual(['new.html']);
+    expect(fs.text('new.html')).toBe('theirs');
+  });
+});
+
 describe('publish', () => {
   it('requires a preview of the current draft version', async () => {
     const d = await core.startDraft(SITE, fs);

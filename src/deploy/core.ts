@@ -26,7 +26,13 @@ export type DeployErrorCode =
   /** The site's server could not be reached (ftplimit.ts): nothing is known about its files. */
   | 'unavailable'
   /** The server refused the site's login (ftplogins.ts): as unavailable, but trying again doesn't help. */
-  | 'login_refused';
+  | 'login_refused'
+  /** The site was suspended, or the connection lost it, while a publish or revert was on its way (sites.ts, checkMayPublish). */
+  | 'paused'
+  | 'disconnected';
+
+/** Asked once, right before the first change to the live site; throws NotAllowed to stop there with nothing changed. */
+export type BeforeLive = () => Promise<void>;
 
 export class DeployError extends Error {
   constructor(
@@ -38,6 +44,9 @@ export class DeployError extends Error {
     this.name = 'DeployError';
   }
 }
+
+/** What a BeforeLive check throws. */
+export class NotAllowed extends DeployError {}
 
 export interface DeployCoreOptions {
   drafts: DraftStore;
@@ -650,8 +659,9 @@ export class DeployCore {
   /**
    * `expectedVersion`: refuse unless the draft is still exactly that version (approval link).
    * `blocked`: folders that belong to other sites (subdomains); the publish is refused if it touches them.
+   * `beforeLive`: checking and uploading a big draft takes a while; see BeforeLive.
    */
-  async publish(draftId: string, siteId: string, fs: SiteFs, byApp: string, expectedVersion?: number, blocked: string[] = []): Promise<Release> {
+  async publish(draftId: string, siteId: string, fs: SiteFs, byApp: string, expectedVersion?: number, blocked: string[] = [], beforeLive?: BeforeLive): Promise<Release> {
     return this.withSiteLock(siteId, async () => {
       const d = await this.getDraft(draftId, siteId);
       if (expectedVersion !== undefined && d.version !== expectedVersion) throw new DeployError('not_previewed', 'The draft changed after approval was requested');
@@ -660,7 +670,7 @@ export class DeployCore {
       refuseBlocked([...d.writes.keys(), ...d.deletes], blocked);
       const { conflicts, live } = await this.conflicts(d, fs);
       if (conflicts.length) throw new DeployError('conflict', 'The live site changed since the draft read these files', conflicts);
-      const release = await this.commit(siteId, fs, d.writes, d.deletes, live, 'publish', byApp);
+      const release = await this.commit(siteId, fs, d.writes, d.deletes, live, 'publish', byApp, beforeLive);
       await this.drafts.delete(d.id);
       return release;
     });
@@ -673,8 +683,9 @@ export class DeployCore {
   /**
    * Restores the files as they were before release `number`, undoing it and every later release.
    * `blocked`: folders that belong to other sites (subdomains); the revert is refused if it touches them.
+   * `beforeLive`: as in publish.
    */
-  async revert(siteId: string, fs: SiteFs, number: number, byApp: string, blocked: string[] = []): Promise<Release> {
+  async revert(siteId: string, fs: SiteFs, number: number, byApp: string, blocked: string[] = [], beforeLive?: BeforeLive): Promise<Release> {
     return this.withSiteLock(siteId, async () => {
       const rels = await this.releases.list(siteId);
       const idx = rels.findIndex((r) => r.number === number);
@@ -705,7 +716,7 @@ export class DeployCore {
         if (f.beforeBlob) writes.set(path, await this.blobs.get(f.beforeBlob));
         else deletes.add(path);
       }
-      return this.commit(siteId, fs, writes, deletes, live, 'revert', byApp);
+      return this.commit(siteId, fs, writes, deletes, live, 'revert', byApp, beforeLive);
     });
   }
 
@@ -725,6 +736,7 @@ export class DeployCore {
     live: Map<string, Buffer | null>,
     cause: Release['cause'],
     byApp: string,
+    beforeLive?: BeforeLive,
   ): Promise<Release> {
     const releaseId = randomUUID();
     const files: ReleaseFile[] = [];
@@ -767,10 +779,12 @@ export class DeployCore {
         if (st || !deletes.has(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause, deletes.has(path));
         if (!st || !sameSecond(st, since)) seen.set(path, st && fingerprint(st));
       }
+      await beforeLive?.();
     } catch (e) {
       await this.removeQuietly(fs, temps.map(([t]) => t));
       await this.deleteBlobs(files);
       if (e instanceof ChangedMeanwhile) throw new DeployError(e.code, `${e.message}. Nothing was published`, e.paths);
+      if (e instanceof NotAllowed) throw e;
       throw new DeployError(failureCode(e), `Upload failed; nothing on the live site changed (${(e as Error).message})`);
     }
 

@@ -466,8 +466,8 @@ describe('authorization code flow', () => {
 
 /** Runs the whole sign-in and returns an access token for the given client-area permission. */
 let sharedClientId: string | undefined; // /register is rate limited per IP
-async function connect(permission: 'publish' | 'preview'): Promise<string> {
-  const clientId = (sharedClientId ??= await register());
+async function connect(permission: 'publish' | 'preview', app?: string): Promise<string> {
+  const clientId = app ?? (sharedClientId ??= await register());
   const { cookie, verifier, payload } = await startAuthorize(clientId);
   const caCode = `ca-${permission}-${payload.rid}`;
   caResults.set(caCode, { client_id: 12, account_id: 15, domain: 'uat.example', server_id: '6', scope: permission });
@@ -888,6 +888,46 @@ describe('approval link', () => {
       await sitesRepo.setLayout(before.id, before.kind, before.protectedDirs);
       await c.close();
     }
+  });
+
+  it('approving publishes nothing for a site that is suspended or that the app is no longer connected to', async () => {
+    const token = await connect('publish');
+    const c = await mcpClient(token);
+    const id = await draftTouchingHome(c, '<h1>pausado</h1>');
+    const before = siteFs.text('index.html');
+    const { path, session } = await signInToApprove((await call(c, 'publish', { changeset_id: id })).data.approval_url);
+    const approve = () =>
+      fetch(`${base}${path}`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: session!, origin: base }, body: 'decision=approve' });
+    const siteId = (await sitesRepo.byAccount(15))!.id;
+    const live = (await pool.query('SELECT g.id FROM grants g JOIN grant_sites gs ON gs.grant_id = g.id WHERE gs.site_id = $1 AND g.revoked_at IS NULL', [siteId])).rows.map((r) => r.id);
+    try {
+      await sendEvent(15, 'suspend');
+      const paused = await approve();
+      expect(paused.status).toBe(409);
+      expect(await paused.text()).toContain('la publicación está pausada');
+      await sendEvent(15, 'unsuspend');
+
+      await pool.query('UPDATE grants SET revoked_at = now() WHERE id = ANY($1::uuid[])', [live]);
+      const gone = await approve();
+      expect(gone.status).toBe(409);
+      expect(await gone.text()).toContain('ya no está conectado');
+      expect(siteFs.text('index.html')).toBe(before);
+    } finally {
+      await sendEvent(15, 'unsuspend');
+      await pool.query('UPDATE grants SET revoked_at = NULL WHERE id = ANY($1::uuid[])', [live]);
+    }
+    // The same app connected again after it asked (as a new owner would) doesn't count.
+    await connect('publish');
+    await pool.query('UPDATE grants SET revoked_at = now() WHERE id = ANY($1::uuid[])', [live]);
+    expect((await approve()).status).toBe(409);
+    await pool.query('UPDATE grants SET revoked_at = now() WHERE revoked_at IS NULL AND id IN (SELECT grant_id FROM grant_sites WHERE site_id = $1)', [siteId]);
+    // Connected again under another registration: once it asks, the same link is its own.
+    const again = await mcpClient(await connect('publish', await register()));
+    expect(new URL((await call(again, 'publish', { changeset_id: id })).data.approval_url).pathname).toBe(path); // the same link
+    expect((await approve()).status).toBe(303);
+    expect(siteFs.text('index.html')).toBe('<h1>pausado</h1>');
+    await again.close();
+    await c.close();
   });
 
   it('another account, or a connection code, cannot approve', async () => {
@@ -1529,6 +1569,9 @@ describe('several sites per hosting service and per connection', () => {
     await c.close();
   });
 
+  let mainId: string;
+  let mainGrants: string[];
+
   it('with a slow client area, drafting goes on at once but publish and undo wait and are refused for a new subdomain', async () => {
     const c = await mcpClient(token);
     const { data: first } = await call(c, 'start_changeset', { site: 'main.example' });
@@ -1587,6 +1630,51 @@ describe('several sites per hosting service and per connection', () => {
       open();
       layoutGate = undefined;
       await api('settings', { service_id: 88, domain: 'main.example', approve_every_publish: false });
+      await c.close();
+    }
+  });
+
+  it.each([
+    ['suspended', () => sendEvent(88, 'suspend'), () => sendEvent(88, 'unsuspend'), 'pausada'],
+    ['taken out of the connection', () => pool.query('DELETE FROM grant_sites WHERE site_id = $1', [mainId]), () => pool.query('INSERT INTO grant_sites (grant_id, site_id) SELECT unnest($1::uuid[]), $2', [mainGrants, mainId]), 'ya no incluye este sitio'],
+  ])('publish and undo stop when the site is %s while they wait, and work again afterwards', async (_what, change, back, message) => {
+    const c = await mcpClient(token);
+    const { data: first } = await call(c, 'start_changeset', { site: 'main.example' });
+    await call(c, 'write_files', { changeset_id: first.changeset_id, files: [{ path: 'pausa.html', content: 'v1' }] });
+    await call(c, 'preview_changeset', { changeset_id: first.changeset_id });
+    const live = await call(c, 'publish', { changeset_id: first.changeset_id });
+    const { data: d } = await call(c, 'start_changeset', { site: 'main.example' });
+    await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'pausa.html', content: 'v2' }] });
+    await call(c, 'preview_changeset', { changeset_id: d.changeset_id });
+    mainId = (await sitesRepo.byAccount(88))!.id;
+    mainGrants = (await pool.query('SELECT grant_id FROM grant_sites WHERE site_id = $1', [mainId])).rows.map((r) => r.grant_id);
+    const before = [...siteFs.files.keys()].sort();
+    const waits = vi.spyOn(LayoutSync.prototype, 'fresh');
+    let open!: () => void;
+    layoutGate = new Promise((r) => (open = r));
+    let changed = false;
+    try {
+      const publish = call(c, 'publish', { changeset_id: d.changeset_id });
+      const undo = call(c, 'revert_release', { site: 'main.example', release: live.data.release });
+      await vi.waitFor(() => expect(waits.mock.calls.filter(([, strict]) => strict)).toHaveLength(2), 4000); // both are past the first check
+      changed = true;
+      await change();
+      open();
+      for (const r of [await publish, await undo]) {
+        expect(r.isError).toBe(true);
+        expect(r.text).toContain(message);
+      }
+      expect(siteFs.text('pausa.html')).toBe('v1');
+      expect([...siteFs.files.keys()].sort()).toEqual(before); // no temporary files left
+      await back();
+      changed = false;
+      expect((await call(c, 'publish', { changeset_id: d.changeset_id })).isError).toBe(false); // the draft was kept
+      expect(siteFs.text('pausa.html')).toBe('v2');
+    } finally {
+      open();
+      layoutGate = undefined;
+      waits.mockRestore();
+      if (changed) await back();
       await c.close();
     }
   });

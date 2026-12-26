@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { open, seal } from './crypto.js';
 import type { FtpSiteConfig } from './deploy/ftpfs.js';
+import { NotAllowed } from './deploy/core.js';
 
 /**
  * Sites the connector can publish to: one per domain of a hosting service (main domain, secondary
@@ -49,6 +50,32 @@ export class SiteRepo {
   async byId(id: string): Promise<Site | undefined> {
     const r = await this.pool.query(`SELECT ${COLS} FROM sites WHERE id = $1`, [id]);
     return r.rows[0] && toSite(r.rows[0]);
+  }
+
+  /**
+   * Right before a publish or revert goes live: the site must still be active and the connection must still have it.
+   * Both can change after the call started, while it waits for the hosting layout or uploads. Throws NotAllowed.
+   * An approval knows the app, not the connection: only connections made before the app asked count, so that a new
+   * owner who connects the same app doesn't revive a request made under the previous one.
+   */
+  async checkMayPublish(siteId: string, app: { grantId: string } | { clientId: string; connectedBy?: Date }): Promise<void> {
+    const [column, value, by] = 'grantId' in app ? ['g.id::text', app.grantId, null] : ['g.client_id::text', app.clientId, app.connectedBy ?? null];
+    let row: { status: Site['status']; connected: boolean } | undefined;
+    try {
+      row = (await this.pool.query(
+        `SELECT s.status, EXISTS (
+           SELECT 1 FROM grant_sites gs JOIN grants g ON g.id = gs.grant_id
+           WHERE gs.site_id = s.id AND g.revoked_at IS NULL AND g.permission = 'publish' AND ${column} = $2
+             AND ($3::timestamptz IS NULL OR date_trunc('milliseconds', g.created_at) <= $3)
+         ) AS connected FROM sites s WHERE s.id = $1`,
+        [siteId, value, by],
+      )).rows[0];
+    } catch (e) {
+      console.error(JSON.stringify({ t: new Date().toISOString(), event: 'publish_check_failed', site_id: siteId, error: (e as Error).message.slice(0, 160) }));
+      throw new NotAllowed('publish_failed', 'Could not confirm that the site is still active; nothing on the live site changed');
+    }
+    if (!row?.connected) throw new NotAllowed('disconnected', 'Nothing on the live site changed');
+    if (row.status !== 'active') throw new NotAllowed('paused', 'Nothing on the live site changed');
   }
 
   async byIds(ids: string[]): Promise<Site[]> {

@@ -189,6 +189,8 @@ const ERROR_TEXT: Record<string, string> = {
   not_revertible: 'Esa versión ya no está en el historial de deshacer (se guardan las últimas 5). / That release is no longer in the undo history (last 5 kept).',
   publish_failed: 'La publicación falló. / Publish failed.',
   publish_unrecorded: 'La publicación falló. / Publish failed.',
+  paused: 'La publicación está pausada para este sitio; contacte a soporte. / Publishing is paused for this site; contact support.',
+  disconnected: 'Esta conexión ya no incluye este sitio. / This connection no longer includes this site.',
   limit: 'Límite alcanzado. / Limit reached.',
   invalid: 'Solicitud no válida. / Invalid request.',
   unavailable: 'No se pudo conectar con el servidor del sitio; esto no dice nada sobre si el archivo existe. Intente de nuevo en un minuto; si continúa, contacte a soporte. / Could not connect to the site\'s server; this says nothing about whether the file exists. Try again in a minute; if it continues, contact support.',
@@ -215,6 +217,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
 
   const granted = () => deps.sites.byIds(extra.siteIds ?? []);
   const permission = extra.permission === 'publish' ? 'publish' : 'preview';
+  const mayPublish = (siteId: string) => deps.sites.checkMayPublish(siteId, extra.grantId ? { grantId: extra.grantId } : { clientId: auth.clientId });
 
   /** Resolves the site, opens file access, maps errors, always closes the connection. */
   const run = (pick: SitePick, fn: (ctx: Ctx, fs: () => Promise<SiteFs>) => Promise<CallToolResult>) => async (): Promise<CallToolResult> => {
@@ -672,7 +675,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
           }
         }
         const f = await fs();
-        const rel = await deps.core.publish(a.changeset_id, site.id, f, clientId, undefined, fresh.protectedDirs);
+        const rel = await deps.core.publish(a.changeset_id, site.id, f, clientId, undefined, fresh.protectedDirs, () => mayPublish(site.id));
         await deps.audit.add(site.id, clientId, 'publish', { release: rel.number, files: rel.files.map((x) => x.path) });
         const marker = await readDeployMarker(f).catch(() => null); // already published: never report that as failed
         return ok(`Publicado como versión #${rel.number}. Para deshacer: "revierta la versión #${rel.number}". / Published as release #${rel.number}.${marker ? `\n\n${deployNote(marker)}` : ''}`, {
@@ -705,7 +708,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
       run({ site: a.site }, async ({ site, permission, clientId }, fs) => {
         if (permission !== 'publish') return fail('Esta conexión solo permite vista previa. / This connection is preview-only.');
         const fresh = deps.layout ? await deps.layout.fresh(site, true) : site;
-        const rel = await deps.core.revert(site.id, await fs(), a.release, clientId, fresh.protectedDirs);
+        const rel = await deps.core.revert(site.id, await fs(), a.release, clientId, fresh.protectedDirs, () => mayPublish(site.id));
         await deps.audit.add(site.id, clientId, 'revert', { to_before: a.release, release: rel.number });
         return ok(`Restaurado a como estaba antes de la versión #${a.release} (nueva versión #${rel.number}). / Restored to before release #${a.release}.`, {
           release: rel.number,

@@ -63,13 +63,17 @@ export class LayoutSync {
 
   private async load(serviceId: number): Promise<void> {
     if (!this.clientArea.layout) throw new Error('Client area has no layout call');
+    // The answer takes seconds: a sign-in may store a newer layout meanwhile, which this older one must not replace.
+    const before = new Map((await this.sites.byService(serviceId)).map((s) => [s.id, s.layoutCheckedAt]));
     const current = await this.clientArea.layout(serviceId);
     const byDomain = new Map(current.map((s) => [s.domain, s]));
     for (const site of await this.sites.byService(serviceId)) {
+      const asked = before.get(site.id);
+      if (asked === undefined || site.layoutCheckedAt?.getTime() !== asked?.getTime()) continue;
       const now = byDomain.get(site.domain);
       // A site no longer in the account (e.g. its subdomain was deleted) keeps its stored layout:
       // its folder is gone, so nothing can be published there anyway.
-      await this.sites.setLayout(site.id, now?.kind ?? site.kind, now?.protected_dirs ?? site.protectedDirs);
+      await this.sites.setLayout(site.id, now?.kind ?? site.kind, now?.protected_dirs ?? site.protectedDirs, asked);
       if (now && (now.protected_dirs.join('\n') !== site.protectedDirs.join('\n') || now.kind !== site.kind)) {
         console.log(JSON.stringify({ t: new Date().toISOString(), event: 'layout_changed', service_id: serviceId, domain: site.domain, protected_dirs: now.protected_dirs }));
       }

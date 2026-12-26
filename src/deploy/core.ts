@@ -364,6 +364,27 @@ export class DeployCore {
     return results;
   }
 
+  /** Takes files back out of a draft, whatever the live site has (e.g. their folder became another site). All of them or, if it doesn't hold one, none. */
+  async unstage(draftId: string, siteId: string, paths: string[], by = BY_ASSISTANT): Promise<string[]> {
+    return this.withDraftLock(draftId, async () => {
+      const d = await this.getDraft(draftId, siteId);
+      const change: DraftChange = { v: d.version + 1, at: this.now().toISOString(), by, gone: true };
+      const taken = [...new Set(paths.map(normalizeSitePath))];
+      if (!taken.every((p) => d.writes.has(p) || d.deletes.has(p))) return [];
+      for (const p of taken) {
+        d.writes.delete(p);
+        d.deletes.delete(p);
+        d.skeletonDeletes.delete(p);
+        d.base.delete(p);
+        d.earlyConflicts.delete(p);
+        d.changes.set(p, change);
+      }
+      d.version++;
+      await this.drafts.put(d);
+      return taken;
+    });
+  }
+
   async deleteFiles(draftId: string, siteId: string, fs: SiteFs, paths: string[], by = BY_ASSISTANT): Promise<{ path: string; ok: boolean; error?: string }[]> {
     return this.withDraftLock(draftId, () => this.deleteFilesNow(draftId, siteId, fs, paths, by));
   }

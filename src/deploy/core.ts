@@ -217,6 +217,29 @@ function unreachable(e: unknown): boolean {
   return e instanceof DeployError && (e.code === 'unavailable' || e.code === 'login_refused');
 }
 
+/** For a publish that only deletes: a file saved this recently, by our own clock, is compared again. */
+const RECENT_MS = 10_000;
+const ISO_DATE = /^\d{4}-\d\d-\d\dT/;
+
+/** The newest date among our own uploads, by the server's clock. Undefined without uploads or exact dates. */
+function lastSaved(uploads: (SiteEntry | null)[]): string | undefined {
+  return uploads.flatMap((e) => (e && ISO_DATE.test(e.modified) ? [e.modified] : [])).sort().at(-1);
+}
+
+/**
+ * Listings give dates to the second, so a save with the same size in the second of the comparison would look like no
+ * change at all. That is only possible for a file as new as our uploads (`since`), which ended just before it.
+ * A server without exact dates: always possible.
+ */
+function sameSecond(st: SiteEntry, since: string): boolean {
+  return !ISO_DATE.test(st.modified) || st.modified >= since;
+}
+
+/** A refused login keeps its own code, because "try again" is the wrong advice for it. Only for failures that left nothing changed. */
+function failureCode(e: unknown): DeployErrorCode {
+  return e instanceof DeployError && e.code === 'login_refused' ? e.code : 'publish_failed';
+}
+
 function tempName(path: string): string {
   return joinPath(dirOf(path), `.crs-tmp-${randomBytes(6).toString('hex')}-${baseOf(path)}`);
 }
@@ -734,7 +757,10 @@ export class DeployCore {
 
     // Phase 1: temporary uploads.
     const temps: [tmp: string, path: string][] = [];
-    /** Size and date of each live file when its content was last compared: the same again means no new download. */
+    /**
+     * Size and date of each live file when its content was last compared: the same again means no new download.
+     * Not kept for a file saved in the very second of that comparison (see `sameSecond`).
+     */
     const seen = new Map<string, string | null>();
     try {
       for (const [path, data] of writes) {
@@ -745,10 +771,13 @@ export class DeployCore {
       // Everything is compared before the first file goes live, so a file saved meanwhile rarely needs a rollback.
       // One listing per folder is enough here: a file saved after it has another size or date at the last look below.
       const listed = new Listings(fs, Infinity);
+      const uploads: (SiteEntry | null)[] = [];
+      for (const [tmp] of temps) uploads.push(await listed.stat(tmp)); // one by one: together, each would list the folder
+      const since = lastSaved(uploads) ?? new Date(this.now().getTime() - RECENT_MS).toISOString();
       for (const path of touched) {
         const st = await listed.stat(path);
-        if (st || !deletes.has(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause);
-        seen.set(path, st && fingerprint(st));
+        if (st || !deletes.has(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause, deletes.has(path));
+        if (!st || !sameSecond(st, since)) seen.set(path, st && fingerprint(st));
       }
       await beforeLive?.();
     } catch (e) {
@@ -756,7 +785,7 @@ export class DeployCore {
       await this.deleteBlobs(files);
       if (e instanceof ChangedMeanwhile) throw new DeployError(e.code, `${e.message}. Nothing was published`, e.paths);
       if (e instanceof NotAllowed) throw e;
-      throw new DeployError('publish_failed', `Upload failed; nothing on the live site changed (${(e as Error).message})`);
+      throw new DeployError(failureCode(e), `Upload failed; nothing on the live site changed (${(e as Error).message})`);
     }
 
     // Phase 2: rename into place, delete last.
@@ -779,9 +808,14 @@ export class DeployCore {
       for (const path of deletes) {
         const st = await latest.stat(path);
         if (!st) continue;
-        if (fingerprint(st) !== seen.get(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause);
+        if (fingerprint(st) !== seen.get(path) && !(await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause, true))) continue;
         attempted.add(path);
-        await fs.remove(path);
+        try {
+          await fs.remove(path);
+        } catch (e) {
+          if (unreachable(e) || (await fs.stat(path))) throw e;
+          attempted.delete(path); // someone else deleted it since the last look: done, and not ours to put back
+        }
       }
       // Without this record nobody could undo the publish, so a failure here rolls back as well.
       recording = true;
@@ -795,7 +829,7 @@ export class DeployCore {
       if (recording) console.error(JSON.stringify({ t: this.now().toISOString(), event: 'release_not_recorded', siteId, releaseId, error: String((e as Error).message).slice(0, 160) }));
       if (!stuck.length && e instanceof ChangedMeanwhile) throw new DeployError(e.code, `${e.message}. Nothing was published: changes already applied were rolled back`, e.paths);
       const why = recording ? 'Publish failed (the history could not be saved).' : `Publish failed (${(e as Error).message}).`;
-      if (!stuck.length) throw new DeployError('publish_failed', `${why} Changes already applied were rolled back.`);
+      if (!stuck.length) throw new DeployError(failureCode(e), `${why} Changes already applied were rolled back.`);
       const paths = stuck.map((f) => f.path);
       const state = 'These files may already have the new version and could not be put back.';
       const kept = await this.record(siteId, recording ? randomUUID() : releaseId, cause, byApp, stuck.map((f) => ({ ...f, unconfirmed: true }))).catch((err: Error) => {
@@ -818,11 +852,25 @@ export class DeployCore {
   /**
    * Compares a live file with what the publish check saw, right before replacing or deleting it. The uploads in
    * between can take a while, and a file the client saved meanwhile is in no saved copy: it would be lost for good.
-   * `st`: the file as just listed.
+   * `st`: the file as just listed. `deleting`: the file is to be deleted, so it may be gone already. Returns whether it is there.
    */
-  private async assertUnchanged(fs: SiteFs, path: string, before: Buffer | null, st: SiteEntry | null, cause: Release['cause']): Promise<void> {
-    const same = st ? before !== null && st.size === before.length && sha256(await fs.read(path)) === sha256(before) : before === null;
+  private async assertUnchanged(fs: SiteFs, path: string, before: Buffer | null, st: SiteEntry | null, cause: Release['cause'], deleting = false): Promise<boolean> {
+    let same = before === null;
+    if (st) {
+      let now: Buffer | null = null;
+      if (before !== null && st.size === before.length) {
+        try {
+          now = await fs.read(path);
+        } catch (e) {
+          // Removed since it was listed: a change on the live site, not a failure of the server.
+          if (unreachable(e) || (await fs.stat(path))) throw e;
+          if (deleting) return false;
+        }
+      }
+      same = now !== null && sha256(now) === sha256(before!);
+    }
     if (!same) throw new ChangedMeanwhile(cause === 'revert' ? 'drift' : 'conflict', 'The live site changed while this was being applied', [path]);
+    return st !== null;
   }
 
   private async isRecorded(siteId: string, id: string): Promise<boolean> {

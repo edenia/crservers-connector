@@ -1477,6 +1477,17 @@ describe('several sites per hosting service and per connection', () => {
     expect((await sitesRepo.byAccount(88))!.protectedDirs).toEqual(['dev', 'shop']);
     expect((await call(c, 'get_site_info', { site: 'main.example' })).data.other_site_folders).toEqual(['dev', 'shop']);
 
+    // The files can be taken out of the draft, and the rest is published. A file it doesn't hold stays refused.
+    expect((await call(c, 'delete_files', { changeset_id: d.changeset_id, paths: ['shop/index.html', 'shop/other.html'] })).text).toContain('shop/');
+    const out = await call(c, 'delete_files', { changeset_id: d.changeset_id, paths: ['shop/index.html'] });
+    expect(out.isError).toBe(false);
+    expect(out.data.results).toEqual([{ path: 'shop/index.html', ok: true }]);
+    await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'resto.html', content: 'ok' }] });
+    expect((await call(c, 'preview_changeset', { changeset_id: d.changeset_id })).data).toMatchObject({ added: expect.arrayContaining(['resto.html']), deleted: [] });
+    expect((await call(c, 'publish', { changeset_id: d.changeset_id })).isError).toBe(false);
+    expect(siteFs.files.has('shop/index.html')).toBe(false);
+    expect(siteFs.text('resto.html')).toBe('ok');
+
     // New drafts can't touch it either.
     const { data: d2 } = await call(c, 'start_changeset', { site: 'main.example' });
     expect((await call(c, 'write_files', { changeset_id: d2.changeset_id, files: [{ path: 'shop/x.html', content: 'x' }] })).isError).toBe(true);

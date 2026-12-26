@@ -586,9 +586,13 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
     { title: 'Delete files in draft', description: 'Marks files for deletion and saves that to the draft stored on CR Servers. The files are deleted from the live site only when the draft is published.', inputSchema: { changeset_id: z.string(), paths: z.array(z.string()).min(1).max(500) }, annotations: DRAFT },
     (a) =>
       run({ changesetId: a.changeset_id }, async ({ site, by }, fs) => {
-        const refused = refuseOtherSites(site, a.paths);
+        // A subdomain created after the draft was written: its files can't be published from here, so they may leave the draft.
+        const foreign = a.paths.filter((p) => protectedDir(site, normalizeSitePath(p)));
+        const taken = foreign.length ? await deps.core.unstage(a.changeset_id, site.id, foreign, await by()) : [];
+        const rest = a.paths.filter((p) => !taken.includes(normalizeSitePath(p)));
+        const refused = refuseOtherSites(site, rest);
         if (refused) return refused;
-        const results = await deps.core.deleteFiles(a.changeset_id, site.id, await fs(), a.paths, await by());
+        const results = [...taken.map((path) => ({ path, ok: true })), ...(rest.length ? await deps.core.deleteFiles(a.changeset_id, site.id, await fs(), rest, await by()) : [])];
         return ok(`${results.filter((r) => r.ok).length} marcados para borrar. / marked for deletion.`, { results });
       })(),
   );

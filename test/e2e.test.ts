@@ -909,6 +909,7 @@ describe('approval link', () => {
     await connect('publish');
     await pool.query('UPDATE grants SET revoked_at = now() WHERE id = ANY($1::uuid[])', [live]);
     expect((await approve()).status).toBe(409);
+    await pool.query('UPDATE grants SET revoked_at = now() WHERE revoked_at IS NULL AND id IN (SELECT grant_id FROM grant_sites WHERE site_id = $1)', [siteId]);
     // Connected again under another registration: once it asks, the same link is its own.
     const again = await mcpClient(await connect('publish', await register()));
     expect(new URL((await call(again, 'publish', { changeset_id: id })).data.approval_url).pathname).toBe(path); // the same link

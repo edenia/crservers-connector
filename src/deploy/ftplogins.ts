@@ -115,14 +115,15 @@ export class FtpLogins {
     this.check(id);
     const known = this.logins.get(id);
     if (known?.is === 'works' && this.now() - known.at < LOGIN_TRUST_MS) return this.attempt(id, attempt);
-    const run = this.attempt(id, attempt, this.waiting(id));
+    const run = this.attempt(id, attempt, this.waiting(id), known?.is === 'refused' ? known.retriedAt : undefined);
     this.logins.set(id, { is: 'trying', result: run.then(() => undefined, (e: unknown) => e) });
     return run;
   }
 
-  /** `early`: the refusal this try doesn't wait for (reconnect). */
-  private async attempt(id: string, attempt: () => Promise<unknown>, early?: Refused): Promise<void> {
+  /** `early`: the refusal this try doesn't wait for (reconnect). `retriedAt`: when the last such try was refused. */
+  private async attempt(id: string, attempt: () => Promise<unknown>, early?: Refused, retriedAt?: number): Promise<void> {
     const host = hostOf(id);
+    const started = this.now();
     if (early) this.retrying.set(host, (this.retrying.get(host) ?? 0) + 1);
     try {
       await attempt();
@@ -134,12 +135,14 @@ export class FtpLogins {
         const justBack = back !== undefined && back.short > 0 && this.now() - back.at < BACK_MS;
         if (justBack) back.short--;
         const until = this.now() + (justBack ? Math.min(BACK_RETRY_MS, this.retryMs) : this.retryMs);
-        this.logins.set(id, { is: 'refused', until: early ? Math.min(early.until, until) : until, ...(early ? { retriedAt: this.now() } : {}) });
+        this.logins.set(id, { is: 'refused', until: early ? Math.min(early.until, until) : until, retriedAt: early ? this.now() : retriedAt });
         throw loginRefused(e);
       }
       // The server didn't answer the login: nothing learned about it.
       if (this.logins.get(id)?.is === 'trying') {
-        if (early) this.logins.set(id, early);
+        // Unless the account came back meanwhile (forget): then nothing is left to wait for.
+        const back = this.back.get(id.slice(0, id.lastIndexOf(' ')));
+        if (early && !(back && back.at >= started)) this.logins.set(id, early);
         else this.logins.delete(id);
       }
       throw e;

@@ -131,6 +131,12 @@ export class SiteRepo {
     return r.rows.map((row) => ({ host: `${row.ftp_host}:21`, user: row.ftp_user }));
   }
 
+  /** The same for these sites only. */
+  async ftpUsersOf(siteIds: string[]): Promise<{ host: string; user: string }[]> {
+    const r = await this.pool.query('SELECT ftp_host, ftp_user FROM sites WHERE id = ANY($1::uuid[])', [siteIds]);
+    return r.rows.map((row) => ({ host: `${row.ftp_host}:21`, user: row.ftp_user }));
+  }
+
   async ftpConfig(siteId: string): Promise<FtpSiteConfig> {
     const r = await this.pool.query('SELECT ftp_host, ftp_user, ftp_password_enc FROM sites WHERE id = $1', [siteId]);
     const row = r.rows[0];

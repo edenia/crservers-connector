@@ -11,6 +11,8 @@ import { LayoutSync } from '../src/auth/layout.js';
 import { ConnectorOAuthProvider } from '../src/auth/provider.js';
 import { verifyReq } from '../src/auth/req.js';
 import { migrate } from '../src/db/migrate.js';
+import { FTPError } from 'basic-ftp';
+import { FtpLogins, ftpLogins } from '../src/deploy/ftplogins.js';
 import { DeployCore } from '../src/deploy/core.js';
 import { AuditLog, PgBlobStore, PgDraftStore, PgReleaseStore } from '../src/deploy/pgstores.js';
 import { SupportLog } from '../src/db/support.js';
@@ -1373,6 +1375,16 @@ describe('automatic site setup', () => {
     expect((await siteInfo(token!)).status).toBe(401);
     expect((await sitesRepo.byAccount(77))!.status).toBe('frozen');
     await c.close();
+  });
+
+  it('connecting an app again frees a login the server refused; other calls do not', async () => {
+    const [mine, other] = ['crsconnect@uat.example', 'crsconnect@otro.example'].map((user) => FtpLogins.id('iwx.test:21', user, 'pw')) as [string, string];
+    for (const id of [mine, other]) await ftpLogins.login(id, () => Promise.reject(new FTPError({ code: 530, message: '530 Login incorrect.' }))).catch(() => undefined);
+    await siteInfo('not-a-token');
+    expect(() => ftpLogins.check(mine)).toThrow(/contact support/);
+    await connect('preview');
+    expect(() => ftpLogins.check(mine)).not.toThrow();
+    expect(() => ftpLogins.check(other)).toThrow(/contact support/);
   });
 
   it('ownership change revokes connections but leaves the site active', async () => {

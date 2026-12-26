@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { migrate } from '../src/db/migrate.js';
 import { SupportLog } from '../src/db/support.js';
 import { PgDraftLedger } from '../src/starter/budget.js';
@@ -178,7 +178,7 @@ describe('starter_sites (Postgres)', () => {
     const lock = pgServiceLock(DB, pool);
     let release!: () => void;
     const held = lock(400, () => new Promise<void>((ok) => (release = ok)));
-    await new Promise((ok) => setTimeout(ok, 50));
+    await vi.waitFor(() => expect(release).toBeDefined(), 4000);
     expect(await lock.isHeld(400)).toBe(true);
     expect(await lock.isHeld(401)).toBe(false);
     await expect(lock(400, async () => 1)).rejects.toBeInstanceOf(StarterError);
@@ -193,7 +193,7 @@ describe('starter_sites (Postgres)', () => {
     const lock = pgServiceLock(DB, pool, 2);
     const gates: (() => void)[] = [];
     const running = [500, 501].map((id) => lock(id, () => new Promise<void>((ok) => gates.push(ok))));
-    await new Promise((ok) => setTimeout(ok, 100));
+    await vi.waitFor(() => expect(gates).toHaveLength(2), 4000);
     await expect(lock(502, async () => 1)).rejects.toMatchObject({ code: 'busy' });
     expect(await lock.isHeld(502)).toBe(false); // checks are not counted against the cap
     gates.forEach((g) => g());

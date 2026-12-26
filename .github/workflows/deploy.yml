@@ -116,9 +116,9 @@ jobs:
         run: |
           set -euo pipefail
           for i in $(seq 1 30); do
-            if curl -fsS --max-time 10 "https://${INGRESS_HOST}/healthz"; then exit 0; fi
+            if curl -fsS --max-time 10 "https://${INGRESS_HOST}/healthz" | grep '"ok":true'; then exit 0; fi
             sleep 10
           done
           # The new version is already running: a red job means "look now"; nothing is rolled back.
-          echo "::error::https://${INGRESS_HOST}/healthz does not answer (on a first deploy: DNS or certificate still pending?)"
+          echo "::error::https://${INGRESS_HOST}/healthz gives no healthy answer (on a first deploy: DNS or certificate still pending?)"
           exit 1

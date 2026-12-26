@@ -229,6 +229,29 @@ describe('refused FTP logins', () => {
     expect(refused).toBe(1);
   });
 
+  it.each(['during the upload', 'at the last look'] as const)('a login refused on a reconnect %s keeps its own code: trying again is the wrong advice', async (when) => {
+    writeFileSync(join(root, 'index.html'), 'v1');
+    const logins = new FtpLogins();
+    const core = newCore();
+    const fs = site(logins, 'new');
+    const d = await core.startDraft('s', fs, 'test');
+    await core.writeFiles(d.id, 's', fs, [{ path: 'index.html', content: Buffer.from('v2') }]);
+    await core.preview(d.id, 's', fs);
+    // The password changes and the connection drops at the upload, or at the last look before the first rename.
+    const inner = fs as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    const op = when === 'during the upload' ? 'write' : 'stat';
+    const real = inner[op]!.bind(fs);
+    inner[op] = (...a) => {
+      good = 'changed';
+      void inner.disconnect!();
+      return real(...a);
+    };
+    await expect(core.publish(d.id, 's', fs, 'test')).rejects.toMatchObject({ code: 'login_refused', paths: [], message: expect.stringContaining(when === 'during the upload' ? 'nothing on the live site changed' : 'rolled back') });
+    await fs.close();
+    good = 'new';
+    expect(await read(new FtpLogins(), 'new')).toBe('v1');
+  });
+
   it('an account that no longer exists counts as refused, whatever the wording', async () => {
     answer = 'no such user found';
     const logins = new FtpLogins();

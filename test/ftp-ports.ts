@@ -1,7 +1,7 @@
 import { createServer } from 'node:net';
 
 /**
- * Ports for one test FTP server (ftp-srv): a control port and a passive range, both free and used by nobody else.
+ * Ports for one test FTP server (ftp-srv): a control port and a passive range that no other test uses.
  *
  * ftp-srv walks its passive range and checks each port just before using it. A port that something else holds, or
  * takes right after that check, makes it answer "400 Unable to find valid port" or not at all. So the range stays

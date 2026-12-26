@@ -7,6 +7,7 @@ import { FtpSrv } from 'ftp-srv';
 import { DeployCore } from '../src/deploy/core.js';
 import { FtpSiteFs } from '../src/deploy/ftpfs.js';
 import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../src/deploy/stores.js';
+import { claimFtpPorts } from './ftp-ports.js';
 
 /**
  * Real FTP round trip against a local ftp-srv (plain FTP; TLS is verified separately on a
@@ -24,8 +25,9 @@ beforeAll(async () => {
   writeFileSync(join(root, 'index.html'), '<h1>v1</h1>');
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'assets', 'a.css'), 'a{}');
-  port = 20000 + Math.floor(Math.random() * 20000);
-  server = new FtpSrv({ url: `ftp://127.0.0.1:${port}`, pasv_url: '127.0.0.1', pasv_min: port + 1, pasv_max: port + 50, anonymous: false, greeting: 'test', log: quietLog });
+  const { port: control, ...pasv } = await claimFtpPorts();
+  port = control;
+  server = new FtpSrv({ url: `ftp://127.0.0.1:${port}`, pasv_url: '127.0.0.1', ...pasv, anonymous: false, greeting: 'test', log: quietLog });
   server.on('login', ({ username, password }: { username: string; password: string }, resolve: (o: { root: string }) => void, reject: (e: Error) => void) => {
     if (username === 'deploy' && password === 'pw') resolve({ root });
     else reject(new Error('bad login'));

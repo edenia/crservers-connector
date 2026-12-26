@@ -13,6 +13,7 @@ import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { StarterDrafter } from '../src/starter/draft.js';
 import { checkFacts, MemoryStarterStore, memoryServiceLock, StarterSiteService } from '../src/starter/site.js';
 import { loadRenderer } from '../src/starter/templates.js';
+import { claimFtpPorts } from './ftp-ports.js';
 import { fullSkeletonFiles } from './fixtures/skeleton.js';
 
 /** Starter publish and re-publish over real FTP (local ftp-srv): hidden files, the guide and the unchanged check. */
@@ -31,8 +32,9 @@ beforeAll(async () => {
     writeFileSync(join(root, p), data);
   }
   writeFileSync(join(root, '.htaccess'), 'Options -Indexes');
-  port = 20000 + Math.floor(Math.random() * 20000);
-  server = new FtpSrv({ url: `ftp://127.0.0.1:${port}`, pasv_url: '127.0.0.1', pasv_min: port + 1, pasv_max: port + 50, anonymous: false, greeting: 'test', log: quietLog });
+  const { port: control, ...pasv } = await claimFtpPorts();
+  port = control;
+  server = new FtpSrv({ url: `ftp://127.0.0.1:${port}`, pasv_url: '127.0.0.1', ...pasv, anonymous: false, greeting: 'test', log: quietLog });
   server.on('login', ({ username, password }: { username: string; password: string }, resolve: (o: { root: string }) => void, reject: (e: Error) => void) => {
     if (username === 'deploy' && password === 'pw') resolve({ root });
     else reject(new Error('bad login'));

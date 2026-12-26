@@ -458,8 +458,8 @@ describe('authorization code flow', () => {
 
 /** Runs the whole sign-in and returns an access token for the given client-area permission. */
 let sharedClientId: string | undefined; // /register is rate limited per IP
-async function connect(permission: 'publish' | 'preview'): Promise<string> {
-  const clientId = (sharedClientId ??= await register());
+async function connect(permission: 'publish' | 'preview', app?: string): Promise<string> {
+  const clientId = app ?? (sharedClientId ??= await register());
   const { cookie, verifier, payload } = await startAuthorize(clientId);
   const caCode = `ca-${permission}-${payload.rid}`;
   caResults.set(caCode, { client_id: 12, account_id: 15, domain: 'uat.example', server_id: '6', scope: permission });
@@ -905,11 +905,12 @@ describe('approval link', () => {
       await sendEvent(15, 'unsuspend');
       await pool.query('UPDATE grants SET revoked_at = NULL WHERE id = ANY($1::uuid[])', [live]);
     }
-    // The same app connected again after it asked (as a new owner would) doesn't count, until it asks itself.
-    const fresh = await connect('publish');
+    // The same app connected again after it asked (as a new owner would) doesn't count.
+    await connect('publish');
     await pool.query('UPDATE grants SET revoked_at = now() WHERE id = ANY($1::uuid[])', [live]);
     expect((await approve()).status).toBe(409);
-    const again = await mcpClient(fresh);
+    // Connected again under another registration: once it asks, the same link is its own.
+    const again = await mcpClient(await connect('publish', await register()));
     expect(new URL((await call(again, 'publish', { changeset_id: id })).data.approval_url).pathname).toBe(path); // the same link
     expect((await approve()).status).toBe(303);
     expect(siteFs.text('index.html')).toBe('<h1>pausado</h1>');

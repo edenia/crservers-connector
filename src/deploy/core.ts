@@ -208,7 +208,8 @@ function unreachable(e: unknown): boolean {
   return e instanceof DeployError && (e.code === 'unavailable' || e.code === 'login_refused');
 }
 
-const RECENT_MS = 120_000;
+/** For a publish that only deletes: a file saved this recently, by our own clock, is compared again. */
+const RECENT_MS = 10_000;
 const ISO_DATE = /^\d{4}-\d\d-\d\dT/;
 
 /** The newest date among our own uploads, by the server's clock. Undefined without uploads or exact dates. */

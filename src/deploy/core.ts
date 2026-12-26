@@ -208,6 +208,11 @@ function unreachable(e: unknown): boolean {
   return e instanceof DeployError && (e.code === 'unavailable' || e.code === 'login_refused');
 }
 
+/** A refused login keeps its own code, because "try again" is the wrong advice for it. Only for failures that left nothing changed. */
+function failureCode(e: unknown): DeployErrorCode {
+  return e instanceof DeployError && e.code === 'login_refused' ? e.code : 'publish_failed';
+}
+
 function tempName(path: string): string {
   return joinPath(dirOf(path), `.crs-tmp-${randomBytes(6).toString('hex')}-${baseOf(path)}`);
 }
@@ -735,14 +740,14 @@ export class DeployCore {
       const listed = new Listings(fs, Infinity);
       for (const path of touched) {
         const st = await listed.stat(path);
-        if (st || !deletes.has(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause);
+        if (st || !deletes.has(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause, deletes.has(path));
         seen.set(path, st && fingerprint(st));
       }
     } catch (e) {
       await this.removeQuietly(fs, temps.map(([t]) => t));
       await this.deleteBlobs(files);
       if (e instanceof ChangedMeanwhile) throw new DeployError(e.code, `${e.message}. Nothing was published`, e.paths);
-      throw new DeployError('publish_failed', `Upload failed; nothing on the live site changed (${(e as Error).message})`);
+      throw new DeployError(failureCode(e), `Upload failed; nothing on the live site changed (${(e as Error).message})`);
     }
 
     // Phase 2: rename into place, delete last.
@@ -765,9 +770,14 @@ export class DeployCore {
       for (const path of deletes) {
         const st = await latest.stat(path);
         if (!st) continue;
-        if (fingerprint(st) !== seen.get(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause);
+        if (fingerprint(st) !== seen.get(path) && !(await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause, true))) continue;
         attempted.add(path);
-        await fs.remove(path);
+        try {
+          await fs.remove(path);
+        } catch (e) {
+          if (unreachable(e) || (await fs.stat(path))) throw e;
+          attempted.delete(path); // someone else deleted it since the last look: done, and not ours to put back
+        }
       }
       // Without this record nobody could undo the publish, so a failure here rolls back as well.
       recording = true;
@@ -781,7 +791,7 @@ export class DeployCore {
       if (recording) console.error(JSON.stringify({ t: this.now().toISOString(), event: 'release_not_recorded', siteId, releaseId, error: String((e as Error).message).slice(0, 160) }));
       if (!stuck.length && e instanceof ChangedMeanwhile) throw new DeployError(e.code, `${e.message}. Nothing was published: changes already applied were rolled back`, e.paths);
       const why = recording ? 'Publish failed (the history could not be saved).' : `Publish failed (${(e as Error).message}).`;
-      if (!stuck.length) throw new DeployError('publish_failed', `${why} Changes already applied were rolled back.`);
+      if (!stuck.length) throw new DeployError(failureCode(e), `${why} Changes already applied were rolled back.`);
       const paths = stuck.map((f) => f.path);
       const state = 'These files may already have the new version and could not be put back.';
       const kept = await this.record(siteId, recording ? randomUUID() : releaseId, cause, byApp, stuck.map((f) => ({ ...f, unconfirmed: true }))).catch((err: Error) => {
@@ -804,11 +814,25 @@ export class DeployCore {
   /**
    * Compares a live file with what the publish check saw, right before replacing or deleting it. The uploads in
    * between can take a while, and a file the client saved meanwhile is in no saved copy: it would be lost for good.
-   * `st`: the file as just listed.
+   * `st`: the file as just listed. `deleting`: the file is to be deleted, so it may be gone already. Returns whether it is there.
    */
-  private async assertUnchanged(fs: SiteFs, path: string, before: Buffer | null, st: SiteEntry | null, cause: Release['cause']): Promise<void> {
-    const same = st ? before !== null && st.size === before.length && sha256(await fs.read(path)) === sha256(before) : before === null;
+  private async assertUnchanged(fs: SiteFs, path: string, before: Buffer | null, st: SiteEntry | null, cause: Release['cause'], deleting = false): Promise<boolean> {
+    let same = before === null;
+    if (st) {
+      let now: Buffer | null = null;
+      if (before !== null && st.size === before.length) {
+        try {
+          now = await fs.read(path);
+        } catch (e) {
+          // Removed since it was listed: a change on the live site, not a failure of the server.
+          if (unreachable(e) || (await fs.stat(path))) throw e;
+          if (deleting) return false;
+        }
+      }
+      same = now !== null && sha256(now) === sha256(before!);
+    }
     if (!same) throw new ChangedMeanwhile(cause === 'revert' ? 'drift' : 'conflict', 'The live site changed while this was being applied', [path]);
+    return st !== null;
   }
 
   private async isRecorded(siteId: string, id: string): Promise<boolean> {

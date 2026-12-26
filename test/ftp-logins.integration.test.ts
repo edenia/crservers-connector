@@ -130,6 +130,27 @@ describe('refused FTP logins', () => {
     expect(refused).toBe(4); // the first, and one every 20 minutes; the server's firewall blocks after 10
   });
 
+  it('many sites of one server that reconnect together stay below the limit of its firewall; another server is not affected', async () => {
+    let now = 0;
+    const logins = new FtpLogins(undefined, () => now);
+    const wrong = () => Promise.reject(new FTPError({ code: 530, message: '530 Login incorrect.' }));
+    const tryAll = async (host: string, n: number) => {
+      let attempts = 0;
+      for (let i = 0; i < n; i++) await logins.login(FtpLogins.id(host, `u${i}`, 'old'), () => (attempts++, wrong())).catch(() => undefined);
+      return attempts;
+    };
+    expect(await tryAll('a:21', 4)).toBe(4);
+    let total = 4;
+    for (; now < 3_600_000; now += 60_000) {
+      for (let i = 0; i < 4; i++) logins.reconnect('a:21', `u${i}`); // all freed before any is tried
+      total += await tryAll('a:21', 4);
+    }
+    expect(total).toBe(5);
+    expect(await tryAll('b:21', 1)).toBe(1);
+    logins.reconnect('b:21', 'u0');
+    expect(await tryAll('b:21', 1)).toBe(1);
+  });
+
   it('a login that worked and is then refused stops as well', async () => {
     const logins = new FtpLogins();
     expect(await read(logins, 'new')).toBe('v1');

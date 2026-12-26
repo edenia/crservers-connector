@@ -37,6 +37,9 @@ function isRefusal(e: unknown): boolean {
 
 /** How often connecting again may free one account's refused login: each time costs one more refusal if it is still wrong. */
 export const RECONNECT_EVERY_MS = 1_200_000;
+/** The firewall counts every site of a server together: after this many refusals there in REFUSALS_MS, connecting again frees none. */
+export const RECONNECT_MAX_REFUSALS = 5;
+const REFUSALS_MS = 3_600_000;
 
 type State = { is: 'works'; at: number } | { is: 'refused'; until: number } | { is: 'trying'; result: Promise<unknown> };
 
@@ -46,6 +49,8 @@ export class FtpLogins {
   private readonly back = new Map<string, { at: number; short: number }>();
   /** Accounts whose refused login was freed by connecting again, and when. */
   private readonly reconnected = new Map<string, number>();
+  /** When each server refused a login, whichever site's, in the last REFUSALS_MS. */
+  private readonly refusals = new Map<string, number[]>();
 
   constructor(
     private readonly retryMs = LOGIN_RETRY_MS,
@@ -69,11 +74,21 @@ export class FtpLogins {
     const account = `${host} ${user}`;
     for (const [k, at] of this.reconnected) if (this.now() - at >= RECONNECT_EVERY_MS) this.reconnected.delete(k);
     if (this.reconnected.has(account)) return;
+    // Logins freed lately count as well as refusals: some may not have been tried yet, and all of them may be refused.
+    const freed = [...this.reconnected.keys()].filter((k) => k.startsWith(`${host} `)).length;
+    if (this.recentRefusals(host).length + freed >= RECONNECT_MAX_REFUSALS) return;
     for (const [id, s] of this.logins) {
       if (s.is !== 'refused' || !id.startsWith(`${account} `)) continue;
       this.logins.delete(id);
       this.reconnected.set(account, this.now());
     }
+  }
+
+  private recentRefusals(host: string): number[] {
+    const recent = (this.refusals.get(host) ?? []).filter((t) => this.now() - t < REFUSALS_MS);
+    if (recent.length) this.refusals.set(host, recent);
+    else this.refusals.delete(host);
+    return recent;
   }
 
   /** Throws when the server refused this login recently. */
@@ -103,6 +118,8 @@ export class FtpLogins {
       this.logins.set(id, { is: 'works', at: this.now() });
     } catch (e) {
       if (isRefusal(e)) {
+        const host = id.slice(0, id.indexOf(' '));
+        this.refusals.set(host, [...this.recentRefusals(host), this.now()]);
         const back = this.back.get(id.slice(0, id.lastIndexOf(' ')));
         const justBack = back !== undefined && back.short > 0 && this.now() - back.at < BACK_MS;
         if (justBack) back.short--;

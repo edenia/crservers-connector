@@ -77,7 +77,7 @@ A push to `main` deploys to staging right away. A tag deploys to production. The
 2. Builds the image.
 3. For production, waits for approval.
 4. Applies the secrets and rolls out Postgres, then the app.
-5. Checks `/healthz`.
+5. Checks `/healthz` from outside and passes at the first healthy answer. After 5 to 10 minutes without one, the job fails. The new version keeps running: nothing is rolled back, so look at once. On a first deploy, DNS or the certificate can still be pending; run the job again.
 
 ## Registering a site
 

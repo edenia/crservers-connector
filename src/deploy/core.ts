@@ -156,8 +156,10 @@ function fingerprint(e: SiteEntry): string {
 /** Someone else changed a live file between the publish check and the moment to replace it. */
 class ChangedMeanwhile extends DeployError {}
 
-/** Above this many files, the last look before replacing a file may use a listing up to LISTING_REUSE_MS old. Drafts and the
- * conflict checks always may: before anything goes live, every file is compared once more. */
+/**
+ * Above this many files, the last look before replacing a file may use a listing up to LISTING_REUSE_MS old. The
+ * conflict checks before it always may: they compare contents, and commit() looks at every file again.
+ */
 const BIG_PUBLISH_FILES = 30;
 const LISTING_REUSE_MS = 1_000;
 
@@ -304,7 +306,9 @@ export class DeployCore {
   /** Records the base of a path the first time the draft touches it (conflict check). */
   private async touch(d: Draft, fs: SiteFs, path: string, baseHash?: string, look: Pick<SiteFs, 'stat'> = fs): Promise<void> {
     if (d.base.has(path)) return;
-    const st = await look.stat(path);
+    // Its bytes become the base, so a file that exists gets its own look right before the read: with an older one, a
+    // save in between would pass for the version the draft started from. "Not there" may be a moment old: commit() looks again.
+    const st = (await look.stat(path)) && (await fs.stat(path));
     const startFp = d.startFingerprints.get(path);
     const nowFp = st ? fingerprint(st) : undefined;
     if (startFp !== nowFp) d.earlyConflicts.add(path);
@@ -505,13 +509,23 @@ export class DeployCore {
 
   // ---------------------------------------------------------------- preview / publish
 
+  /** A live file's bytes, null when it isn't there (also when it went away since `look` listed its folder). */
+  private async liveFile(fs: SiteFs, look: Listings, path: string): Promise<Buffer | null> {
+    if (!(await look.stat(path))) return null;
+    try {
+      return await fs.read(path);
+    } catch (e) {
+      if (unreachable(e) || (await fs.stat(path))) throw e;
+      return null;
+    }
+  }
+
   private async conflicts(d: Draft, fs: SiteFs): Promise<{ conflicts: string[]; live: Map<string, Buffer | null> }> {
     const conflicts = new Set(d.earlyConflicts);
     const live = new Map<string, Buffer | null>();
     const look = new Listings(fs, LISTING_REUSE_MS);
     for (const [path, base] of d.base) {
-      const st = await look.stat(path);
-      const cur = st ? await fs.read(path) : null;
+      const cur = await this.liveFile(fs, look, path);
       live.set(path, cur);
       if ((cur ? sha256(cur) : null) !== base) conflicts.add(path);
     }
@@ -633,8 +647,7 @@ export class DeployCore {
       const drift: string[] = [];
       const look = new Listings(fs, LISTING_REUSE_MS);
       for (const [path, want] of expected) {
-        const st = await look.stat(path);
-        const cur = st ? await fs.read(path) : null;
+        const cur = await this.liveFile(fs, look, path);
         live.set(path, cur);
         const now = cur ? sha256(cur) : null;
         // A file already in the state this revert restores is no obstacle (a half-applied publish leaves both kinds).

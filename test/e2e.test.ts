@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PgClientsStore } from '../src/auth/clients.js';
 import type { ClientAreaApi, ClientAreaGrant, FeedbackTicket, LayoutSite } from '../src/auth/clientarea.js';
 import { FEEDBACK_PER_DAY, FeedbackService } from '../src/feedback/feedback.js';
@@ -53,6 +53,12 @@ let sitesRepo: SiteRepo;
 const layouts = new Map<number, LayoutSite[] | 'down'>();
 /** While set, the client area's layout answer waits for it (a slow client area). */
 let layoutGate: Promise<void> | undefined;
+let layoutSync: LayoutSync;
+/**
+ * Waits until no layout refresh runs. Every call starts one in the background, and a publish joins the one it finds: a
+ * test that changes the layout, or holds the answer back, must not start while an older one is still on its way.
+ */
+const layoutIdle = () => vi.waitFor(() => expect((layoutSync as unknown as { inflight: Map<number, unknown> }).inflight.size).toBe(0), { timeout: 5000, interval: 5 });
 /** Feedback tickets the (fake) client area opened; 'down' makes it refuse. */
 const tickets: FeedbackTicket[] = [];
 let ticketsDown = false;
@@ -114,7 +120,7 @@ beforeAll(async () => {
   const audit = new AuditLog(pool);
   const appName = (id: string) => clientsForNames.displayName(id);
   // maxAge 0: every call asks the (fake) client area, so layout changes show up immediately.
-  const layout = new LayoutSync(sites, clientArea, 0);
+  const layout = (layoutSync = new LayoutSync(sites, clientArea, 0));
   const approvals = new ApprovalService({ pool, sites, core, audit, openFs: async () => siteFs, preview, clientArea, clientAreaUrl: CA_URL, reqKey, publicUrl: base, appName, layout });
   const fetchUrl = async (url: string) => {
     if (url.endsWith('/foto.png')) return { data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]), contentType: 'image/png', finalUrl: url };
@@ -860,9 +866,11 @@ describe('approval link', () => {
     const before = (await sitesRepo.byAccount(15))!;
     let open!: () => void;
     try {
+      await layoutIdle();
       layouts.set(15, 'down');
       expect((await approve()).status).toBe(503);
 
+      await layoutIdle();
       layouts.set(15, [{ domain: before.domain, kind: before.kind, protected_dirs: [...before.protectedDirs, 'nuevo'] }]);
       layoutGate = new Promise((r) => (open = r));
       let answered = false;
@@ -875,6 +883,7 @@ describe('approval link', () => {
     } finally {
       open?.();
       layoutGate = undefined;
+      await layoutIdle();
       layouts.delete(15);
       await sitesRepo.setLayout(before.id, before.kind, before.protectedDirs);
       await c.close();
@@ -1474,9 +1483,8 @@ describe('several sites per hosting service and per connection', () => {
     expect((await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'shop/index.html', content: 'tienda' }] })).isError).toBe(false);
     expect((await call(c, 'preview_changeset', { changeset_id: d.changeset_id })).isError).toBe(false);
 
-    // The preview started a layout refresh in the background: let it finish, or the publish would use its older answer.
-    await new Promise((r) => setTimeout(r, 150));
     // The client then creates shop.main.example in the panel: its folder is inside main.example.
+    await layoutIdle();
     layouts.set(88, [
       { domain: 'main.example', kind: 'main', protected_dirs: ['dev', 'shop'] },
       { domain: 'beta.example', kind: 'secondary', protected_dirs: [] },
@@ -1508,6 +1516,7 @@ describe('several sites per hosting service and per connection', () => {
     expect((await call(c, 'write_files', { changeset_id: d2.changeset_id, files: [{ path: 'shop/x.html', content: 'x' }] })).isError).toBe(true);
 
     // If the client area can't confirm the layout, nothing is published; drafting still works.
+    await layoutIdle();
     layouts.set(88, 'down');
     expect((await call(c, 'write_files', { changeset_id: d2.changeset_id, files: [{ path: 'nosotros.html', content: 'ok' }] })).isError).toBe(false);
     expect((await call(c, 'preview_changeset', { changeset_id: d2.changeset_id })).isError).toBe(false);
@@ -1515,6 +1524,7 @@ describe('several sites per hosting service and per connection', () => {
     expect(down.isError).toBe(true);
     expect(down.text).toContain('Could not confirm the hosting layout');
     expect(siteFs.files.has('nosotros.html')).toBe(false);
+    await layoutIdle();
     layouts.delete(88);
     await c.close();
   });
@@ -1529,6 +1539,7 @@ describe('several sites per hosting service and per connection', () => {
 
     // blog.main.example is created in the panel; the client area is slow to say so.
     const before = (await sitesRepo.byAccount(88))!.protectedDirs;
+    await layoutIdle();
     layouts.set(88, [{ domain: 'main.example', kind: 'main', protected_dirs: [...before, 'blog'] }]);
     let open!: () => void;
     layoutGate = new Promise((r) => (open = r));
@@ -1551,6 +1562,7 @@ describe('several sites per hosting service and per connection', () => {
     } finally {
       open();
       layoutGate = undefined;
+      await layoutIdle();
       layouts.delete(88);
       await c.close();
     }
@@ -1562,6 +1574,7 @@ describe('several sites per hosting service and per connection', () => {
     await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'nota.html', content: 'x' }] });
     await call(c, 'preview_changeset', { changeset_id: d.changeset_id });
     let open!: () => void;
+    await layoutIdle();
     layoutGate = new Promise((r) => (open = r));
     try {
       const publish = call(c, 'publish', { changeset_id: d.changeset_id });

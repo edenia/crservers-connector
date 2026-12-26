@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PgClientsStore } from '../src/auth/clients.js';
 import type { ClientAreaApi, ClientAreaGrant, FeedbackTicket, LayoutSite } from '../src/auth/clientarea.js';
 import { FEEDBACK_PER_DAY, FeedbackService } from '../src/feedback/feedback.js';
@@ -905,8 +905,15 @@ describe('approval link', () => {
       await sendEvent(15, 'unsuspend');
       await pool.query('UPDATE grants SET revoked_at = NULL WHERE id = ANY($1::uuid[])', [live]);
     }
+    // The same app connected again after it asked (as a new owner would) doesn't count, until it asks itself.
+    const fresh = await connect('publish');
+    await pool.query('UPDATE grants SET revoked_at = now() WHERE id = ANY($1::uuid[])', [live]);
+    expect((await approve()).status).toBe(409);
+    const again = await mcpClient(fresh);
+    expect(new URL((await call(again, 'publish', { changeset_id: id })).data.approval_url).pathname).toBe(path); // the same link
     expect((await approve()).status).toBe(303);
     expect(siteFs.text('index.html')).toBe('<h1>pausado</h1>');
+    await again.close();
     await c.close();
   });
 
@@ -1599,13 +1606,14 @@ describe('several sites per hosting service and per connection', () => {
     mainId = (await sitesRepo.byAccount(88))!.id;
     mainGrants = (await pool.query('SELECT grant_id FROM grant_sites WHERE site_id = $1', [mainId])).rows.map((r) => r.grant_id);
     const before = [...siteFs.files.keys()].sort();
+    const waits = vi.spyOn(LayoutSync.prototype, 'fresh');
     let open!: () => void;
     layoutGate = new Promise((r) => (open = r));
     let changed = false;
     try {
       const publish = call(c, 'publish', { changeset_id: d.changeset_id });
       const undo = call(c, 'revert_release', { site: 'main.example', release: live.data.release });
-      await new Promise((r) => setTimeout(r, 200));
+      await vi.waitFor(() => expect(waits.mock.calls.filter(([, strict]) => strict)).toHaveLength(2), 4000); // both are past the first check
       changed = true;
       await change();
       open();
@@ -1622,6 +1630,7 @@ describe('several sites per hosting service and per connection', () => {
     } finally {
       open();
       layoutGate = undefined;
+      waits.mockRestore();
       if (changed) await back();
       await c.close();
     }

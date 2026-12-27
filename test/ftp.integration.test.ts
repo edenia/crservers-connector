@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -7,6 +7,7 @@ import { FtpSrv } from 'ftp-srv';
 import { DeployCore } from '../src/deploy/core.js';
 import { FtpSiteFs } from '../src/deploy/ftpfs.js';
 import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../src/deploy/stores.js';
+import { claimFtpPorts } from './ftp-ports.js';
 
 /**
  * Real FTP round trip against a local ftp-srv (plain FTP; TLS is verified separately on a
@@ -24,8 +25,9 @@ beforeAll(async () => {
   writeFileSync(join(root, 'index.html'), '<h1>v1</h1>');
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'assets', 'a.css'), 'a{}');
-  port = 20000 + Math.floor(Math.random() * 20000);
-  server = new FtpSrv({ url: `ftp://127.0.0.1:${port}`, pasv_url: '127.0.0.1', pasv_min: port + 1, pasv_max: port + 50, anonymous: false, greeting: 'test', log: quietLog });
+  const { port: control, ...pasv } = await claimFtpPorts();
+  port = control;
+  server = new FtpSrv({ url: `ftp://127.0.0.1:${port}`, pasv_url: '127.0.0.1', ...pasv, anonymous: false, greeting: 'test', log: quietLog });
   server.on('login', ({ username, password }: { username: string; password: string }, resolve: (o: { root: string }) => void, reject: (e: Error) => void) => {
     if (username === 'deploy' && password === 'pw') resolve({ root });
     else reject(new Error('bad login'));
@@ -41,6 +43,17 @@ afterAll(async () => {
 const site = () => new FtpSiteFs({ host: '127.0.0.1', port, user: 'deploy', password: 'pw', secure: false });
 
 describe('FtpSiteFs', () => {
+  it('a refused login leaves no connection open on the server (incident 2026-12-23)', async () => {
+    const open = () => Object.keys((server as unknown as { connections: Record<string, unknown> }).connections).length;
+    const before = open();
+    const bad = new FtpSiteFs({ host: '127.0.0.1', port, user: 'deploy', password: 'wrong', secure: false });
+    await expect(bad.walk()).rejects.toThrow();
+    await expect(bad.read('index.html')).rejects.toThrow(); // a retry on the same object must not leak either
+    await bad.close();
+    for (let i = 0; i < 50 && open() > before; i++) await new Promise((ok) => setTimeout(ok, 20));
+    expect(open()).toBe(before);
+  });
+
   it('lists, walks, stats and reads', async () => {
     const fs = site();
     try {
@@ -91,6 +104,47 @@ describe('FtpSiteFs', () => {
       expect(readFileSync(join(root, 'index.html'), 'utf8')).toBe('<h1>v1</h1>');
       expect(existsSync(join(root, 'img/new.svg'))).toBe(false);
       expect(readFileSync(join(root, 'assets/a.css'), 'utf8')).toBe('a{}');
+    } finally {
+      await fs.close();
+    }
+  });
+
+  it('keeps a folder that holds only a hidden file, and a folder writable by group or everyone', async () => {
+    mkdirSync(join(root, 'h'), { recursive: true });
+    writeFileSync(join(root, 'h', 'index.html'), 'x');
+    writeFileSync(join(root, 'h', '.htaccess'), 'Deny from all');
+    mkdirSync(join(root, 'up'), { recursive: true });
+    writeFileSync(join(root, 'up', 'index.html'), 'x');
+    chmodSync(join(root, 'up'), 0o777);
+    const fs = site();
+    try {
+      const core = new DeployCore({ drafts: new MemoryDraftStore(), releases: new MemoryReleaseStore(), blobs: new MemoryBlobStore() });
+      const d = await core.startDraft('s2', fs);
+      await core.deleteFiles(d.id, 's2', fs, ['h/index.html', 'up/index.html']);
+      await core.preview(d.id, 's2', fs);
+      await core.publish(d.id, 's2', fs, 'test');
+      expect(existsSync(join(root, 'h', '.htaccess'))).toBe(true);
+      expect(existsSync(join(root, 'up'))).toBe(true);
+    } finally {
+      await fs.close();
+    }
+  });
+
+  it('removes only empty folders over FTP: RMD refuses a folder that still holds a file', async () => {
+    mkdirSync(join(root, 'p', 'old-project'), { recursive: true });
+    writeFileSync(join(root, 'p', 'old-project', 'index.html'), 's');
+    writeFileSync(join(root, 'p', 'keep.html'), 'k');
+    const fs = site();
+    try {
+      await expect(fs.removeEmptyDir('p')).rejects.toThrow();
+      expect(existsSync(join(root, 'p', 'old-project', 'index.html'))).toBe(true);
+      const core = new DeployCore({ drafts: new MemoryDraftStore(), releases: new MemoryReleaseStore(), blobs: new MemoryBlobStore() });
+      const d = await core.startDraft('s', fs);
+      await core.deleteFiles(d.id, 's', fs, ['p/old-project/index.html']);
+      await core.preview(d.id, 's', fs);
+      await core.publish(d.id, 's', fs, 'test');
+      expect(existsSync(join(root, 'p', 'old-project'))).toBe(false);
+      expect(existsSync(join(root, 'p', 'keep.html'))).toBe(true);
     } finally {
       await fs.close();
     }

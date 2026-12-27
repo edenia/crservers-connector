@@ -37,6 +37,10 @@ spec:
           envFrom:
             - configMapRef: { name: connector-config }
             - secretRef: { name: connector-secrets }
+            # Starter-site AI draft (docs/DEPLOY.md, "Starter-site AI draft"). Both created by hand, not by the deploy,
+            # so the kill switch and limits change without a deploy; both optional (no key = drafts off, plain text).
+            - configMapRef: { name: connector-starter, optional: true }
+            - secretRef: { name: connector-starter-ai, optional: true }
           readinessProbe:
             httpGet: { path: /healthz, port: 8080 }
             periodSeconds: 10

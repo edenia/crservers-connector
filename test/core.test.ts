@@ -119,6 +119,45 @@ describe('drafts and reads', () => {
   });
 });
 
+describe('someone saves a file while the draft or the preview is working', () => {
+  /** Runs `act` once, while `path` is being read. */
+  const during = (path: string, act: () => void) => {
+    fs.failOn = (op, p) => {
+      if (op === 'read' && p === path) {
+        fs.failOn = null;
+        act();
+      }
+      return false;
+    };
+  };
+
+  it.each(['write', 'delete'] as const)('a file saved after its folder was looked at is a conflict (%s)', async (how) => {
+    fs.put('b.html', 'b');
+    const d = await core.startDraft(SITE, fs);
+    during('index.html', () => fs.put('b.html', 'saved by the client'));
+    if (how === 'write') await core.writeFiles(d.id, SITE, fs, [{ path: 'index.html', content: b('v2') }, { path: 'b.html', content: b('v2') }]);
+    else await core.deleteFiles(d.id, SITE, fs, ['index.html', 'b.html']);
+    expect((await core.preview(d.id, SITE, fs)).conflicts).toEqual(['b.html']);
+    await expect(core.publish(d.id, SITE, fs, 'test')).rejects.toMatchObject({ code: 'conflict' });
+    expect(fs.text('b.html')).toBe('saved by the client');
+  });
+
+  it('a file removed while the preview compares is a conflict, not a failure', async () => {
+    const d = await core.startDraft(SITE, fs);
+    await core.writeFiles(d.id, SITE, fs, [{ path: 'index.html', content: b('v2') }, { path: 'old.html', content: b('v2') }]);
+    during('index.html', () => fs.files.delete('old.html'));
+    expect((await core.preview(d.id, SITE, fs)).conflicts).toEqual(['old.html']);
+  });
+
+  it('a new file that someone else creates meanwhile is a conflict', async () => {
+    const d = await core.startDraft(SITE, fs);
+    during('index.html', () => fs.put('new.html', 'theirs'));
+    await core.writeFiles(d.id, SITE, fs, [{ path: 'index.html', content: b('v2') }, { path: 'new.html', content: b('mine') }]);
+    expect((await core.preview(d.id, SITE, fs)).conflicts).toEqual(['new.html']);
+    expect(fs.text('new.html')).toBe('theirs');
+  });
+});
+
 describe('publish', () => {
   it('requires a preview of the current draft version', async () => {
     const d = await core.startDraft(SITE, fs);
@@ -289,6 +328,123 @@ describe('publish', () => {
       expect(noTemps()).toEqual([]);
     });
 
+    describe('saved again with the same size in the same second', () => {
+      const SECOND = '2027-01-01T00:00:00.000Z';
+      const put = (path: string, text: string, modified: string) => void fs.files.set(path, { data: b(text), modified });
+
+      it.each(['replaced', 'deleted'] as const)('a file to be %s is compared by content', async (how) => {
+        put('b.html', 'before', SECOND);
+        const d = await core.startDraft(SITE, fs);
+        await core.writeFiles(d.id, SITE, fs, [{ path: 'a.html', content: b('new page') }]);
+        if (how === 'replaced') await core.writeFiles(d.id, SITE, fs, [{ path: 'b.html', content: b('v2') }]);
+        else await core.deleteFiles(d.id, SITE, fs, ['b.html']);
+        await core.preview(d.id, SITE, fs);
+        fs.failOn = (op, p) => {
+          if (op === 'rename' && p.endsWith('a.html')) put('b.html', 'CLIENT', SECOND); // after every file was compared
+          return false;
+        };
+        await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['b.html'] });
+        expect(fs.text('b.html')).toBe('CLIENT');
+        expect(fs.files.has('a.html')).toBe(false);
+        expect(noTemps()).toEqual([]);
+      });
+
+      it('in a publish that only deletes', async () => {
+        const now = new Date().toISOString();
+        put('b.html', 'before', now);
+        const d = await core.startDraft(SITE, fs);
+        await core.deleteFiles(d.id, SITE, fs, ['assets/a.css', 'b.html']);
+        await core.preview(d.id, SITE, fs);
+        fs.failOn = (op, p) => {
+          if (op === 'remove' && p === 'assets/a.css') put('b.html', 'CLIENT', now);
+          return false;
+        };
+        await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['b.html'] });
+        expect(fs.text('b.html')).toBe('CLIENT');
+        expect(fs.text('assets/a.css')).toBe('a{}');
+      });
+
+      it('older files are not downloaded a second time', async () => {
+        const d = await draft();
+        let live = false;
+        let reads = 0;
+        fs.failOn = (op) => {
+          if (op === 'rename') live = true;
+          if (live && op === 'read') reads++;
+          return false;
+        };
+        await core.publish(d.id, SITE, fs, 't');
+        expect(reads).toBe(0);
+      });
+    });
+
+    /** Runs `act` right before the publish compares `path` again (the read after the uploads). */
+    const beforeCompare = (path: string, act: () => void) => {
+      let uploaded = false;
+      fs.failOn = (op, p) => {
+        if (op === 'write') uploaded = true;
+        if (uploaded && op === 'read' && p === path) {
+          fs.failOn = null;
+          act();
+        }
+        return false;
+      };
+    };
+
+    it('deleted by the client between the listing and the comparison: a conflict, not a failed upload', async () => {
+      const d = await draft();
+      beforeCompare('index.html', () => void fs.files.delete('index.html'));
+      await expect(core.publish(d.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['index.html'], message: expect.stringContaining('Nothing was published') });
+      expect(fs.files.has('index.html')).toBe(false);
+      expect(fs.text('old.html')).toBe('old');
+      expect(noTemps()).toEqual([]);
+    });
+
+    it('a page the draft deletes too, gone at that moment, is no conflict', async () => {
+      const d = await draft();
+      beforeCompare('old.html', () => void fs.files.delete('old.html'));
+      await core.publish(d.id, SITE, fs, 't');
+      expect(fs.text('index.html')).toBe('v2');
+    });
+
+    it('a page the draft deletes too, gone during the last look, is no conflict', async () => {
+      const d = await draft();
+      let live = false;
+      fs.failOn = (op, p) => {
+        if (op === 'rename' && !live) {
+          live = true;
+          fs.put('old.html', 'old'); // saved again, unchanged: its date differs, so it is compared once more
+        }
+        if (live && op === 'read' && p === 'old.html') fs.files.delete('old.html');
+        return false;
+      };
+      await core.publish(d.id, SITE, fs, 't');
+      expect(fs.text('index.html')).toBe('v2');
+      expect(fs.files.has('old.html')).toBe(false);
+    });
+
+    it('a page the draft deletes too, gone at the deletion itself, is no conflict and never comes back', async () => {
+      for (const fails of [false, true]) {
+        fs.put('index.html', 'v1');
+        fs.put('old.html', 'old');
+        fs.put('zz.html', 'zz');
+        const d = await core.startDraft(SITE, fs);
+        await core.writeFiles(d.id, SITE, fs, [{ path: 'index.html', content: b('v2') }]);
+        await core.deleteFiles(d.id, SITE, fs, ['old.html', 'zz.html']);
+        await core.preview(d.id, SITE, fs);
+        fs.failOn = (op, p) => {
+          if (op === 'remove' && p === 'old.html') return fs.files.delete('old.html');
+          return fails && op === 'remove' && p === 'zz.html';
+        };
+        const publish = core.publish(d.id, SITE, fs, 't');
+        if (fails) await expect(publish).rejects.toMatchObject({ code: 'publish_failed', message: expect.stringContaining('rolled back') });
+        else await publish;
+        fs.failOn = null;
+        expect(fs.files.has('old.html')).toBe(false);
+        expect(fs.text('index.html')).toBe(fails ? 'v1' : 'v2');
+      }
+    });
+
     it('a page the draft deletes and the client deletes too is no conflict', async () => {
       const d = await draft();
       duringUpload(() => void fs.files.delete('old.html'));
@@ -310,16 +466,19 @@ describe('publish', () => {
       const list = fs.list.bind(fs);
       let live = false;
       let lists = 0;
+      let before = 0;
       fs.failOn = (op) => {
         if (op === 'rename') live = true;
         return false;
       };
       fs.list = async (dir) => {
         if (live) lists++;
+        else before++;
         return list(dir);
       };
       await core.publish(d.id, SITE, fs, 't');
       expect(lists).toBeLessThan(20);
+      expect(before).toBeLessThan(20);
       const d2 = await make('newer');
       duringUpload(() => fs.put('p150.html', 'by the client'));
       await expect(core.publish(d2.id, SITE, fs, 't')).rejects.toMatchObject({ code: 'conflict', paths: ['p150.html'] });
@@ -423,5 +582,69 @@ describe('folders of other sites (subdomains created after connecting)', () => {
     expect((e as DeployError).code).toBe('other_site');
     expect(fs.text('api/x.html')).toBe('x');
     expect((await core.revert(SITE, fs, 1, 'test')).number).toBe(2);
+  });
+});
+
+describe('folders emptied by a publish', () => {
+  it('removes folders a delete left empty, deepest first, and keeps folders that still hold files', async () => {
+    fs.put('portfolio/old-project/index.html', 'p');
+    fs.put('portfolio/old-project/gallery/1.jpg', 'i');
+    fs.put('portfolio/other/index.html', 'o');
+    await publishChange((id) => core.deleteFiles(id, SITE, fs, ['portfolio/old-project/index.html', 'portfolio/old-project/gallery/1.jpg']));
+    expect(fs.removedDirs).toEqual(['portfolio/old-project/gallery', 'portfolio/old-project']);
+    expect(fs.text('portfolio/other/index.html')).toBe('o');
+  });
+
+  it('never removes the web root, and a folder that still holds a file stays', async () => {
+    fs.put('blog/post/index.html', 'p');
+    fs.put('blog/post/cover.jpg', 'c');
+    await publishChange((id) => core.deleteFiles(id, SITE, fs, ['old.html', 'blog/post/index.html']));
+    expect(fs.removedDirs).toEqual([]);
+  });
+
+  it('a failure removing a folder does not fail the publish', async () => {
+    fs.put('gone/index.html', 'g');
+    fs.removeEmptyDir = async () => {
+      throw new Error('server refused');
+    };
+    const rel = await publishChange((id) => core.deleteFiles(id, SITE, fs, ['gone/index.html']));
+    expect(rel.files.map((f) => f.path)).toEqual(['gone/index.html']);
+    expect(fs.files.has('gone/index.html')).toBe(false);
+  });
+
+  it('a revert also removes folders its own deletions leave empty', async () => {
+    const rel = await publishChange((id) => core.writeFiles(id, SITE, fs, [{ path: 'new/page.html', content: b('n') }]));
+    await core.revert(SITE, fs, rel.number, 'test');
+    expect(fs.files.has('new/page.html')).toBe(false);
+    expect(fs.removedDirs).toEqual(['new']);
+  });
+
+  it('stops at the folder limit, and a failed listing (the connection) ends the clean-up without failing the publish', async () => {
+    const many = Array.from({ length: 30 }, (_, i) => `f${String(i).padStart(2, '0')}/index.html`);
+    for (const p of many) fs.put(p, 'x');
+    await publishChange((id) => core.deleteFiles(id, SITE, fs, many));
+    expect(fs.removedDirs).toHaveLength(20);
+    fs.put('a/index.html', 'a');
+    fs.put('b/index.html', 'b');
+    const list = fs.list.bind(fs);
+    let calls = 0;
+    fs.list = async (d) => {
+      // The clean-up's first listing: both files are deleted by then.
+      if (!fs.files.has('b/index.html') && ++calls === 1) throw new Error('connection lost');
+      return list(d);
+    };
+    const before = fs.removedDirs.length;
+    const rel = await publishChange((id) => core.deleteFiles(id, SITE, fs, ['a/index.html', 'b/index.html']));
+    expect(rel.files).toHaveLength(2);
+    expect(calls).toBe(1);
+    expect(fs.removedDirs.length - before).toBe(0);
+  });
+
+  it('reverting the release brings the page back into its folder', async () => {
+    fs.put('portfolio/old-project/index.html', 'p');
+    const rel = await publishChange((id) => core.deleteFiles(id, SITE, fs, ['portfolio/old-project/index.html']));
+    expect(fs.removedDirs).toEqual(['portfolio/old-project', 'portfolio']);
+    await core.revert(SITE, fs, rel.number, 'test');
+    expect(fs.text('portfolio/old-project/index.html')).toBe('p');
   });
 });

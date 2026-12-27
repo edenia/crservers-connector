@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the portable package OpenAI's plugin submission expects (plugin.json, mcp.json, skills/, assets/).
-# README.md stays out: reviewer credentials and notes go in the dashboard, never in the ZIP.
+# README.md stays out of the ZIP.
 set -euo pipefail
 cd "$(dirname "$0")"
 # OpenAI accepts incomplete uploads; the demo video URL must be real before you click Submit.

@@ -368,6 +368,81 @@ const MIGRATIONS: { id: string; sql: string }[] = [
       ALTER TABLE feedback ADD COLUMN about text NOT NULL DEFAULT 'ai_connect';
     `,
   },
+  {
+    // Starter sites for Presencia Digital (docs/ARCHITECTURE.md, "Starter sites").
+    // starter_drafts: one AI draft per service (and one per service for the staff paid setup), with the
+    // worst-case cost reserved before the call and the real cost after. starter_sites: what the last starter
+    // publish wrote (files and hashes, facts, slot texts), to tell whether the site is still unchanged.
+    id: '018_starter_sites',
+    sql: `
+      CREATE TABLE starter_drafts (
+        id              uuid PRIMARY KEY,
+        service_id      integer NOT NULL,
+        staff           boolean NOT NULL DEFAULT false,
+        provider        text NOT NULL,
+        model           text NOT NULL,
+        reserved_usd    numeric(10, 6) NOT NULL,
+        cost_usd        numeric(10, 6),
+        input_tokens    integer,
+        output_tokens   integer,
+        outcome         text NOT NULL DEFAULT 'pending' CHECK (outcome IN ('pending', 'ai', 'partial', 'failed')),
+        slots           jsonb,
+        facts           jsonb,
+        created_at      timestamptz NOT NULL DEFAULT now(),
+        finished_at     timestamptz,
+        -- Released: no longer counts as the service's draft (a failure that cost nothing, or an owner change);
+        -- its cost still counts toward the month.
+        released_at     timestamptz
+      );
+      CREATE UNIQUE INDEX starter_drafts_one_per_service ON starter_drafts (service_id, staff) WHERE released_at IS NULL;
+      CREATE INDEX starter_drafts_created ON starter_drafts (created_at);
+      CREATE TABLE starter_sites (
+        site_id         uuid PRIMARY KEY REFERENCES sites (id) ON DELETE CASCADE,
+        service_id      integer NOT NULL,
+        template        text NOT NULL,
+        facts           jsonb NOT NULL,
+        given           jsonb NOT NULL,
+        files           jsonb NOT NULL,
+        release_id      uuid NOT NULL,
+        release_number  integer NOT NULL,
+        updated_at      timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX starter_sites_service ON starter_sites (service_id);
+      ALTER TABLE support_events DROP CONSTRAINT support_events_kind_check;
+      ALTER TABLE support_events ADD CONSTRAINT support_events_kind_check CHECK (kind IN ('tool_call', 'initialize', 'connect_refused', 'refresh_refused', 'starter_site', 'starter_budget'));
+    `,
+  },
+  {
+    // Starter-site chat intake (spec decision 19): the AI helpers (suggest a description, parse free-text hours or
+    // address) share the drafts' ledger, so the monthly limit covers both. Only rows of kind 'draft' are the
+    // service's one draft; helper rows are counted per service against their own cap.
+    id: '019_starter_helpers',
+    sql: `
+      ALTER TABLE starter_drafts ADD COLUMN kind text NOT NULL DEFAULT 'draft' CHECK (kind IN ('draft', 'suggest', 'parse'));
+      ALTER TABLE starter_drafts DROP CONSTRAINT starter_drafts_outcome_check;
+      ALTER TABLE starter_drafts ADD CONSTRAINT starter_drafts_outcome_check CHECK (outcome IN ('pending', 'ai', 'partial', 'failed', 'rejected'));
+      DROP INDEX starter_drafts_one_per_service;
+      CREATE UNIQUE INDEX starter_drafts_one_per_service ON starter_drafts (service_id, staff) WHERE released_at IS NULL AND kind = 'draft';
+      CREATE INDEX starter_drafts_helpers ON starter_drafts (service_id) WHERE kind <> 'draft';
+    `,
+  },
+  {
+    // When a service's starter data was last forgotten (terminate or owner change). A draft or publish that started
+    // before that moment must not write its texts back afterwards (src/starter/site.ts, budget.ts).
+    id: '020_starter_forgets',
+    sql: `
+      CREATE TABLE starter_forgets (
+        service_id  integer PRIMARY KEY,
+        at          timestamptz NOT NULL
+      );
+    `,
+  },
+  {
+    // What the FTP listing showed (size and modification time) for each file right after the last starter publish:
+    // the client area's frequent `check` compares listings instead of downloading every file.
+    id: '021_starter_listing',
+    sql: `ALTER TABLE starter_sites ADD COLUMN listing jsonb;`,
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<string[]> {

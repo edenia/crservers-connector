@@ -1,0 +1,12 @@
+{
+  "name": "crservers-site-templates",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Starter-site templates for CR Servers Presencia Digital, and the renderer the connector bundles",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "preview": "node scripts/preview.mjs --serve"
+  }
+}

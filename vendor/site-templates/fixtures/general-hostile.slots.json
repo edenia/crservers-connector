@@ -1,0 +1,1 @@
+{ "es": { "hero.lead": "{{x:hours}} <img src=x onerror=alert(1)>", "about.body": "{{hidden:about}} {business.domain}" }, "en": { "items": [ { "name": "{{year}}", "text": "{{s:hero.title}}" } ] } }

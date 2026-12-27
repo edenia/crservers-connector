@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { open, seal } from './crypto.js';
 import type { FtpSiteConfig } from './deploy/ftpfs.js';
+import { NotAllowed } from './deploy/core.js';
 
 /**
  * Sites the connector can publish to: one per domain of a hosting service (main domain, secondary
@@ -51,6 +52,32 @@ export class SiteRepo {
     return r.rows[0] && toSite(r.rows[0]);
   }
 
+  /**
+   * Right before a publish or revert goes live: the site must still be active and the connection must still have it.
+   * Both can change after the call started, while it waits for the hosting layout or uploads. Throws NotAllowed.
+   * An approval knows the app, not the connection: only connections made before the app asked count, so that a new
+   * owner who connects the same app doesn't revive a request made under the previous one.
+   */
+  async checkMayPublish(siteId: string, app: { grantId: string } | { clientId: string; connectedBy?: Date }): Promise<void> {
+    const [column, value, by] = 'grantId' in app ? ['g.id::text', app.grantId, null] : ['g.client_id::text', app.clientId, app.connectedBy ?? null];
+    let row: { status: Site['status']; connected: boolean } | undefined;
+    try {
+      row = (await this.pool.query(
+        `SELECT s.status, EXISTS (
+           SELECT 1 FROM grant_sites gs JOIN grants g ON g.id = gs.grant_id
+           WHERE gs.site_id = s.id AND g.revoked_at IS NULL AND g.permission = 'publish' AND ${column} = $2
+             AND ($3::timestamptz IS NULL OR date_trunc('milliseconds', g.created_at) <= $3)
+         ) AS connected FROM sites s WHERE s.id = $1`,
+        [siteId, value, by],
+      )).rows[0];
+    } catch (e) {
+      console.error(JSON.stringify({ t: new Date().toISOString(), event: 'publish_check_failed', site_id: siteId, error: (e as Error).message.slice(0, 160) }));
+      throw new NotAllowed('publish_failed', 'Could not confirm that the site is still active; nothing on the live site changed');
+    }
+    if (!row?.connected) throw new NotAllowed('disconnected', 'Nothing on the live site changed');
+    if (row.status !== 'active') throw new NotAllowed('paused', 'Nothing on the live site changed');
+  }
+
   async byIds(ids: string[]): Promise<Site[]> {
     if (!ids.length) return [];
     const r = await this.pool.query(`SELECT ${COLS} FROM sites WHERE id = ANY($1::uuid[]) ORDER BY domain`, [ids]);
@@ -80,9 +107,16 @@ export class SiteRepo {
     return toSite(r.rows[0]);
   }
 
-  /** The hosting layout as the client area saw it at this connection (subdomains can come and go). */
-  async setLayout(siteId: string, kind: SiteKind, protectedDirs: string[]): Promise<void> {
-    await this.pool.query('UPDATE sites SET kind = $2, protected_dirs = $3, layout_checked_at = now() WHERE id = $1', [siteId, kind, protectedDirs]);
+  /**
+   * The hosting layout as the client area saw it at this connection (subdomains can come and go).
+   * `ifStill`: store it only if the layout wasn't confirmed again since that time (null: never confirmed).
+   */
+  async setLayout(siteId: string, kind: SiteKind, protectedDirs: string[], ifStill?: Date | null): Promise<void> {
+    await this.pool.query(
+      `UPDATE sites SET kind = $2, protected_dirs = $3, layout_checked_at = now()
+       WHERE id = $1 AND ($4 OR date_trunc('milliseconds', layout_checked_at) IS NOT DISTINCT FROM $5::timestamptz)`,
+      [siteId, kind, protectedDirs, ifStill === undefined, ifStill ?? null],
+    );
   }
 
   /** Every site of the service (lifecycle events apply to the whole hosting service). */
@@ -94,6 +128,12 @@ export class SiteRepo {
   /** Server (host:port) and user of every site of the service, as src/deploy/ftplogins.ts keys them. No passwords. */
   async ftpUsers(serviceId: number): Promise<{ host: string; user: string }[]> {
     const r = await this.pool.query('SELECT ftp_host, ftp_user FROM sites WHERE service_id = $1', [serviceId]);
+    return r.rows.map((row) => ({ host: `${row.ftp_host}:21`, user: row.ftp_user }));
+  }
+
+  /** The same for these sites only. */
+  async ftpUsersOf(siteIds: string[]): Promise<{ host: string; user: string }[]> {
+    const r = await this.pool.query('SELECT ftp_host, ftp_user FROM sites WHERE id = ANY($1::uuid[])', [siteIds]);
     return r.rows.map((row) => ({ host: `${row.ftp_host}:21`, user: row.ftp_user }));
   }
 

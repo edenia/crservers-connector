@@ -1,0 +1,23 @@
+<section class="section" id="visit" data-crs-section="visit"{{hidden:visit}}>
+  <div class="wrap">
+    <div class="section__head">
+      <span class="eyebrow">{{t:visit_eyebrow}}</span>
+      <h2 data-crs-slot="visit.title">{{s:visit.title}}</h2>
+    </div>
+    <div class="visit">
+      <!--crs:if hours--><div class="panel">
+        <h3>{{t:hours_title}}</h3>
+        <p class="open-now" hidden data-hours="{{x:hours_json}}" data-open="{{t:open_now}}" data-closed="{{t:closed_now}}"></p>
+        {{x:hours}}
+      </div><!--crs:fi-->
+      <!--crs:if map--><div class="panel">
+        <h3>{{t:location_title}}</h3>
+        <address class="address"><!--crs:if location.address-->{{f:location.address}}<br><!--crs:fi--><!--crs:if location.area-->{{f:location.area}}, <!--crs:fi-->Costa Rica</address>
+        <div class="row-actions">
+          <a class="btn" href="{{u:waze}}" rel="noopener" target="_blank">{{t:open_waze}}</a>
+          <a class="btn btn--ghost" href="{{u:gmaps}}" rel="noopener" target="_blank">{{t:open_gmaps}}</a>
+        </div>
+      </div><!--crs:fi-->
+    </div>
+  </div>
+</section>

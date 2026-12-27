@@ -17,6 +17,8 @@ import { ApprovalService } from './approvals/approvals.js';
 import { UploadService } from './upload/upload.js';
 import { FeedbackService, scheduleFeedbackRetry } from './feedback/feedback.js';
 import { SiteRepo } from './sites.js';
+import { createStarter, draftsOffReason, helpersOffReason } from './starter/setup.js';
+import { PgStarterStore } from './starter/site.js';
 
 const cfg = loadConfig();
 const pool = new pg.Pool({ connectionString: cfg.DATABASE_URL, max: 10 });
@@ -43,7 +45,11 @@ const provider = new ConnectorOAuthProvider({
 const core = new DeployCore({ drafts: new PgDraftStore(pool), releases: new PgReleaseStore(pool), blobs: new PgBlobStore(pool) });
 const preview = new PreviewService(pool, sites, cfg.PUBLIC_URL);
 const audit = new AuditLog(pool);
-const openFs = async (siteId: string) => new FtpSiteFs(await sites.ftpConfig(siteId));
+const openFs = async (siteId: string) => {
+  const from = performance.now();
+  const ftp = await sites.ftpConfig(siteId);
+  return new FtpSiteFs(cfg.FTP_TIMING ? { ...ftp, timing: { configMs: performance.now() - from } } : ftp);
+};
 const appName = (id: string) => clients.displayName(id);
 const layout = new LayoutSync(sites, clientArea);
 const approvals = new ApprovalService({
@@ -56,7 +62,18 @@ const feedback = new FeedbackService(pool, clientArea);
 const stopFeedbackRetry = scheduleFeedbackRetry(feedback);
 const mcp = { core, sites, preview, approvals, uploads, audit, openFs, appName, layout, support, feedback };
 
-const app = createApp({ provider, issuer: cfg.PUBLIC_URL, mcpUrl: cfg.mcpUrl, mcp, preview, approvals, uploads, clientApi, openaiAppsChallenge: cfg.OPENAI_APPS_CHALLENGE, events: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY) } });
+// Starter sites must never keep AI Connect from starting: a broken bundle turns only the starter endpoint off.
+const starter = await createStarter({ cfg, pool, core, support, audit }).catch((e: Error) => {
+  console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_disabled', error: e.message.slice(0, 200) }));
+  return null;
+});
+if (starter) console.log(`starter sites: templates ${starter.renderer.pinned} (${starter.renderer.available().join(', ')}); AI drafts ${draftsOffReason(cfg) === null ? `on (${cfg.STARTER_AI_PROVIDER} ${cfg.STARTER_AI_MODEL})` : `off (${draftsOffReason(cfg)})`}; chat helpers ${helpersOffReason(cfg) === null ? 'on' : `off (${helpersOffReason(cfg)})`}`);
+const starterStore = new PgStarterStore(pool);
+const app = createApp({
+  provider, issuer: cfg.PUBLIC_URL, mcpUrl: cfg.mcpUrl, mcp, preview, approvals, uploads, clientApi, openaiAppsChallenge: cfg.OPENAI_APPS_CHALLENGE,
+  events: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), forgetStarter: (id, opts) => (starter ? starter.service.forgetService(id, opts) : starterStore.forgetService(id, opts)) },
+  ...(starter ? { starter: { pool, sites, reqKey: fromB64url(cfg.REQ_KEY), renderer: starter.renderer, service: starter.service, helpers: starter.helpers, openFs, support } } : {}),
+});
 const server = app.listen(cfg.PORT, () => console.log(`crservers-connector listening on :${cfg.PORT} (${cfg.PUBLIC_URL})`));
 
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {

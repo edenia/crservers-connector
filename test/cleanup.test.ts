@@ -16,8 +16,10 @@ beforeAll(async () => {
   await migrate(pool);
 });
 afterAll(async () => {
-  await pool.query(`DROP SCHEMA ${schema} CASCADE`);
-  await pool.end();
+  await pool.end(); // waits for queries still running: dropping the schema under one can deadlock
+  const admin = new pg.Pool({ connectionString: DB });
+  await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+  await admin.end();
 });
 
 const days = (n: number) => `now() - interval '${n} days'`;

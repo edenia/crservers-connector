@@ -8,7 +8,7 @@ import type { Pool } from 'pg';
  * (src/db/cleanup.ts), stated in the privacy policy. Request logs (stdout) carry only the random ref.
  */
 export interface SupportEvent {
-  kind: 'tool_call' | 'initialize' | 'connect_refused' | 'refresh_refused';
+  kind: 'tool_call' | 'initialize' | 'connect_refused' | 'refresh_refused' | 'starter_site' | 'starter_budget';
   ref?: string;
   tool?: string;
   ok?: boolean;

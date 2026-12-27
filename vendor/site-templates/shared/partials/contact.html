@@ -1,0 +1,19 @@
+<section class="section" id="contact" data-crs-section="contact"{{hidden:contact}}>
+  <div class="wrap">
+    <div class="section__head">
+      <span class="eyebrow">{{t:contact_eyebrow}}</span>
+      <h2 data-crs-slot="contact.title">{{s:contact.title}}</h2>
+      <p class="lead" data-crs-slot="contact.lead">{{s:contact.lead}}</p>
+    </div>
+    <ul class="contact-list">
+      <!--crs:if contact.whatsapp--><li>WhatsApp: <a href="{{u:whatsapp}}">{{x:whatsapp_pretty}}</a></li><!--crs:fi-->
+      <!--crs:if contact.phone--><li>{{t:phone_label}}: <a href="{{u:tel}}">{{x:phone_pretty}}</a></li><!--crs:fi-->
+      <!--crs:if contact.email--><li>{{t:email_label}}: <a href="{{u:mailto}}">{{f:contact.email}}</a></li><!--crs:fi-->
+    </ul>
+    <div class="row-actions">
+      <!--crs:if contact.whatsapp--><a class="btn" href="{{u:whatsapp}}">{{t:write_whatsapp}}</a><!--crs:fi-->
+      <!--crs:if contact.phone--><a class="btn btn--ghost" href="{{u:tel}}">{{t:call}}</a><!--crs:fi-->
+    </div>
+    <!--crs:if social--><ul class="social" aria-label="{{t:social_label}}">{{x:social}}</ul><!--crs:fi-->
+  </div>
+</section>

@@ -26,7 +26,13 @@ export type DeployErrorCode =
   /** The site's server could not be reached (ftplimit.ts): nothing is known about its files. */
   | 'unavailable'
   /** The server refused the site's login (ftplogins.ts): as unavailable, but trying again doesn't help. */
-  | 'login_refused';
+  | 'login_refused'
+  /** The site was suspended, or the connection lost it, while a publish or revert was on its way (sites.ts, checkMayPublish). */
+  | 'paused'
+  | 'disconnected';
+
+/** Asked once, right before the first change to the live site; throws NotAllowed to stop there with nothing changed. */
+export type BeforeLive = () => Promise<void>;
 
 export class DeployError extends Error {
   constructor(
@@ -38,6 +44,9 @@ export class DeployError extends Error {
     this.name = 'DeployError';
   }
 }
+
+/** What a BeforeLive check throws. */
+export class NotAllowed extends DeployError {}
 
 export interface DeployCoreOptions {
   drafts: DraftStore;
@@ -156,13 +165,17 @@ function fingerprint(e: SiteEntry): string {
 /** Someone else changed a live file between the publish check and the moment to replace it. */
 class ChangedMeanwhile extends DeployError {}
 
-/** Above this many files, the last look before replacing a file may use a listing up to LISTING_REUSE_MS old. */
+/**
+ * Above this many files, the last look before replacing a file may use a listing up to LISTING_REUSE_MS old. The
+ * conflict checks before it always may: they compare contents, and commit() looks at every file again.
+ */
 const BIG_PUBLISH_FILES = 30;
 const LISTING_REUSE_MS = 1_000;
 
 /** Looks files up in listings of their folders, and uses a listing again while it is younger than `reuseMs`. */
 class Listings {
-  private readonly dirs = new Map<string, { at: number; files: Map<string, SiteEntry> }>();
+  /** null: the folder isn't there. */
+  private readonly dirs = new Map<string, { at: number; entries: Map<string, SiteEntry> | null }>();
 
   constructor(
     private readonly fs: SiteFs,
@@ -171,24 +184,60 @@ class Listings {
 
   async stat(path: string): Promise<SiteEntry | null> {
     if (!this.reuseMs) return this.fs.stat(path);
-    const dir = dirOf(path);
-    let l = this.dirs.get(dir);
-    if (!l || Date.now() - l.at >= this.reuseMs) {
-      const at = Date.now();
-      try {
-        l = { at, files: new Map((await this.fs.list(dir)).filter((e) => e.type === 'file').map((e) => [e.path, e])) };
-      } catch {
-        return this.fs.stat(path); // it tells a missing folder from a failed connection
-      }
-      this.dirs.set(dir, l);
+    let entries: Map<string, SiteEntry> | null;
+    try {
+      entries = await this.folder(dirOf(path));
+    } catch (e) {
+      if (unreachable(e)) throw e; // as fs.stat: no second try against a server that refuses
+      return this.fs.stat(path); // it decides what the failure means
     }
-    return l.files.get(path) ?? null;
+    const e = entries?.get(path);
+    return e?.type === 'file' ? e : null;
+  }
+
+  private async folder(dir: string): Promise<Map<string, SiteEntry> | null> {
+    const known = this.dirs.get(dir);
+    if (known && Date.now() - known.at < this.reuseMs) return known.entries;
+    const at = Date.now();
+    let entries: Map<string, SiteEntry> | null;
+    try {
+      entries = new Map((await this.fs.list(dir)).map((e) => [e.path, e]));
+    } catch (e) {
+      // Not there only if the folder above lists without it; a failed connection says nothing.
+      if (!dir || unreachable(e) || (await this.folder(dirOf(dir)))?.has(dir)) throw e;
+      entries = null;
+    }
+    this.dirs.set(dir, { at, entries });
+    return entries;
   }
 }
 
 /** Whether the site's server can't be reached (as `isUnavailable`, which imports this file). */
 function unreachable(e: unknown): boolean {
   return e instanceof DeployError && (e.code === 'unavailable' || e.code === 'login_refused');
+}
+
+/** For a publish that only deletes: a file saved this recently, by our own clock, is compared again. */
+const RECENT_MS = 10_000;
+const ISO_DATE = /^\d{4}-\d\d-\d\dT/;
+
+/** The newest date among our own uploads, by the server's clock. Undefined without uploads or exact dates. */
+function lastSaved(uploads: (SiteEntry | null)[]): string | undefined {
+  return uploads.flatMap((e) => (e && ISO_DATE.test(e.modified) ? [e.modified] : [])).sort().at(-1);
+}
+
+/**
+ * Listings give dates to the second, so a save with the same size in the second of the comparison would look like no
+ * change at all. That is only possible for a file as new as our uploads (`since`), which ended just before it.
+ * A server without exact dates: always possible.
+ */
+function sameSecond(st: SiteEntry, since: string): boolean {
+  return !ISO_DATE.test(st.modified) || st.modified >= since;
+}
+
+/** A refused login keeps its own code, because "try again" is the wrong advice for it. Only for failures that left nothing changed. */
+function failureCode(e: unknown): DeployErrorCode {
+  return e instanceof DeployError && e.code === 'login_refused' ? e.code : 'publish_failed';
 }
 
 function tempName(path: string): string {
@@ -198,6 +247,10 @@ function tempName(path: string): string {
 function joinPath(dir: string, name: string): string {
   return dir ? `${dir}/${name}` : name;
 }
+
+/** Limits of the empty-folder clean-up after a publish or revert (removeEmptiedDirs). */
+export const EMPTIED_DIRS_MAX = 20;
+export const EMPTIED_DIRS_BUDGET_MS = 10_000;
 
 export class DeployCore {
   private readonly drafts: DraftStore;
@@ -283,9 +336,11 @@ export class DeployCore {
   }
 
   /** Records the base of a path the first time the draft touches it (conflict check). */
-  private async touch(d: Draft, fs: SiteFs, path: string, baseHash?: string): Promise<void> {
+  private async touch(d: Draft, fs: SiteFs, path: string, baseHash?: string, look: Pick<SiteFs, 'stat'> = fs): Promise<void> {
     if (d.base.has(path)) return;
-    const st = await fs.stat(path);
+    // Its bytes become the base, so a file that exists gets its own look right before the read: with an older one, a
+    // save in between would pass for the version the draft started from. "Not there" may be a moment old: commit() looks again.
+    const st = (await look.stat(path)) && (await fs.stat(path));
     const startFp = d.startFingerprints.get(path);
     const nowFp = st ? fingerprint(st) : undefined;
     if (startFp !== nowFp) d.earlyConflicts.add(path);
@@ -309,6 +364,7 @@ export class DeployCore {
     const change: DraftChange = { v: d.version + 1, at: this.now().toISOString(), by };
     const results: { path: string; ok: boolean; error?: string }[] = [];
     let down: string | undefined;
+    const look = new Listings(fs, LISTING_REUSE_MS);
     for (const f of files) {
       let path = f.path;
       if (down) {
@@ -323,7 +379,7 @@ export class DeployCore {
         const prev = d.writes.get(path)?.length ?? 0;
         if (this.draftBytes(d) - prev + f.content.length > this.maxDraftBytes) throw new DeployError('limit', 'Draft size limit reached');
         if (!d.writes.has(path) && !d.deletes.has(path) && d.base.size >= this.maxDraftFiles) throw new DeployError('limit', 'Draft file count limit reached');
-        await this.touch(d, fs, path, f.baseHash);
+        await this.touch(d, fs, path, f.baseHash, look);
         d.writes.set(path, f.content);
         d.deletes.delete(path);
         d.skeletonDeletes.delete(path);
@@ -340,6 +396,27 @@ export class DeployCore {
     return results;
   }
 
+  /** Takes files back out of a draft, whatever the live site has (e.g. their folder became another site). All of them or, if it doesn't hold one, none. */
+  async unstage(draftId: string, siteId: string, paths: string[], by = BY_ASSISTANT): Promise<string[]> {
+    return this.withDraftLock(draftId, async () => {
+      const d = await this.getDraft(draftId, siteId);
+      const change: DraftChange = { v: d.version + 1, at: this.now().toISOString(), by, gone: true };
+      const taken = [...new Set(paths.map(normalizeSitePath))];
+      if (!taken.every((p) => d.writes.has(p) || d.deletes.has(p))) return [];
+      for (const p of taken) {
+        d.writes.delete(p);
+        d.deletes.delete(p);
+        d.skeletonDeletes.delete(p);
+        d.base.delete(p);
+        d.earlyConflicts.delete(p);
+        d.changes.set(p, change);
+      }
+      d.version++;
+      await this.drafts.put(d);
+      return taken;
+    });
+  }
+
   async deleteFiles(draftId: string, siteId: string, fs: SiteFs, paths: string[], by = BY_ASSISTANT): Promise<{ path: string; ok: boolean; error?: string }[]> {
     return this.withDraftLock(draftId, () => this.deleteFilesNow(draftId, siteId, fs, paths, by));
   }
@@ -349,6 +426,7 @@ export class DeployCore {
     const change: DraftChange = { v: d.version + 1, at: this.now().toISOString(), by };
     const results: { path: string; ok: boolean; error?: string }[] = [];
     let down: string | undefined;
+    const look = new Listings(fs, LISTING_REUSE_MS);
     for (const raw of paths) {
       let path = raw;
       if (down) {
@@ -358,9 +436,9 @@ export class DeployCore {
       try {
         path = normalizeSitePath(raw);
         assertWritable(path);
-        const existsLive = (await fs.stat(path)) !== null;
+        const existsLive = (await look.stat(path)) !== null;
         if (!existsLive && !d.writes.has(path)) throw new DeployError('not_found', 'File does not exist');
-        await this.touch(d, fs, path);
+        await this.touch(d, fs, path, undefined, look);
         d.writes.delete(path);
         if (existsLive) d.deletes.add(path);
         d.skeletonDeletes.delete(path);
@@ -484,12 +562,23 @@ export class DeployCore {
 
   // ---------------------------------------------------------------- preview / publish
 
+  /** A live file's bytes, null when it isn't there (also when it went away since `look` listed its folder). */
+  private async liveFile(fs: SiteFs, look: Listings, path: string): Promise<Buffer | null> {
+    if (!(await look.stat(path))) return null;
+    try {
+      return await fs.read(path);
+    } catch (e) {
+      if (unreachable(e) || (await fs.stat(path))) throw e;
+      return null;
+    }
+  }
+
   private async conflicts(d: Draft, fs: SiteFs): Promise<{ conflicts: string[]; live: Map<string, Buffer | null> }> {
     const conflicts = new Set(d.earlyConflicts);
     const live = new Map<string, Buffer | null>();
+    const look = new Listings(fs, LISTING_REUSE_MS);
     for (const [path, base] of d.base) {
-      const st = await fs.stat(path);
-      const cur = st ? await fs.read(path) : null;
+      const cur = await this.liveFile(fs, look, path);
       live.set(path, cur);
       if ((cur ? sha256(cur) : null) !== base) conflicts.add(path);
     }
@@ -570,8 +659,9 @@ export class DeployCore {
   /**
    * `expectedVersion`: refuse unless the draft is still exactly that version (approval link).
    * `blocked`: folders that belong to other sites (subdomains); the publish is refused if it touches them.
+   * `beforeLive`: checking and uploading a big draft takes a while; see BeforeLive.
    */
-  async publish(draftId: string, siteId: string, fs: SiteFs, byApp: string, expectedVersion?: number, blocked: string[] = []): Promise<Release> {
+  async publish(draftId: string, siteId: string, fs: SiteFs, byApp: string, expectedVersion?: number, blocked: string[] = [], beforeLive?: BeforeLive): Promise<Release> {
     return this.withSiteLock(siteId, async () => {
       const d = await this.getDraft(draftId, siteId);
       if (expectedVersion !== undefined && d.version !== expectedVersion) throw new DeployError('not_previewed', 'The draft changed after approval was requested');
@@ -580,7 +670,7 @@ export class DeployCore {
       refuseBlocked([...d.writes.keys(), ...d.deletes], blocked);
       const { conflicts, live } = await this.conflicts(d, fs);
       if (conflicts.length) throw new DeployError('conflict', 'The live site changed since the draft read these files', conflicts);
-      const release = await this.commit(siteId, fs, d.writes, d.deletes, live, 'publish', byApp);
+      const release = await this.commit(siteId, fs, d.writes, d.deletes, live, 'publish', byApp, beforeLive);
       await this.drafts.delete(d.id);
       return release;
     });
@@ -593,8 +683,9 @@ export class DeployCore {
   /**
    * Restores the files as they were before release `number`, undoing it and every later release.
    * `blocked`: folders that belong to other sites (subdomains); the revert is refused if it touches them.
+   * `beforeLive`: as in publish.
    */
-  async revert(siteId: string, fs: SiteFs, number: number, byApp: string, blocked: string[] = []): Promise<Release> {
+  async revert(siteId: string, fs: SiteFs, number: number, byApp: string, blocked: string[] = [], beforeLive?: BeforeLive): Promise<Release> {
     return this.withSiteLock(siteId, async () => {
       const rels = await this.releases.list(siteId);
       const idx = rels.findIndex((r) => r.number === number);
@@ -609,9 +700,9 @@ export class DeployCore {
 
       const live = new Map<string, Buffer | null>();
       const drift: string[] = [];
+      const look = new Listings(fs, LISTING_REUSE_MS);
       for (const [path, want] of expected) {
-        const st = await fs.stat(path);
-        const cur = st ? await fs.read(path) : null;
+        const cur = await this.liveFile(fs, look, path);
         live.set(path, cur);
         const now = cur ? sha256(cur) : null;
         // A file already in the state this revert restores is no obstacle (a half-applied publish leaves both kinds).
@@ -625,7 +716,7 @@ export class DeployCore {
         if (f.beforeBlob) writes.set(path, await this.blobs.get(f.beforeBlob));
         else deletes.add(path);
       }
-      return this.commit(siteId, fs, writes, deletes, live, 'revert', byApp);
+      return this.commit(siteId, fs, writes, deletes, live, 'revert', byApp, beforeLive);
     });
   }
 
@@ -645,6 +736,7 @@ export class DeployCore {
     live: Map<string, Buffer | null>,
     cause: Release['cause'],
     byApp: string,
+    beforeLive?: BeforeLive,
   ): Promise<Release> {
     const releaseId = randomUUID();
     const files: ReleaseFile[] = [];
@@ -665,7 +757,10 @@ export class DeployCore {
 
     // Phase 1: temporary uploads.
     const temps: [tmp: string, path: string][] = [];
-    /** Size and date of each live file when its content was last compared: the same again means no new download. */
+    /**
+     * Size and date of each live file when its content was last compared: the same again means no new download.
+     * Not kept for a file saved in the very second of that comparison (see `sameSecond`).
+     */
     const seen = new Map<string, string | null>();
     try {
       for (const [path, data] of writes) {
@@ -676,16 +771,21 @@ export class DeployCore {
       // Everything is compared before the first file goes live, so a file saved meanwhile rarely needs a rollback.
       // One listing per folder is enough here: a file saved after it has another size or date at the last look below.
       const listed = new Listings(fs, Infinity);
+      const uploads: (SiteEntry | null)[] = [];
+      for (const [tmp] of temps) uploads.push(await listed.stat(tmp)); // one by one: together, each would list the folder
+      const since = lastSaved(uploads) ?? new Date(this.now().getTime() - RECENT_MS).toISOString();
       for (const path of touched) {
         const st = await listed.stat(path);
-        if (st || !deletes.has(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause);
-        seen.set(path, st && fingerprint(st));
+        if (st || !deletes.has(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause, deletes.has(path));
+        if (!st || !sameSecond(st, since)) seen.set(path, st && fingerprint(st));
       }
+      await beforeLive?.();
     } catch (e) {
       await this.removeQuietly(fs, temps.map(([t]) => t));
       await this.deleteBlobs(files);
       if (e instanceof ChangedMeanwhile) throw new DeployError(e.code, `${e.message}. Nothing was published`, e.paths);
-      throw new DeployError('publish_failed', `Upload failed; nothing on the live site changed (${(e as Error).message})`);
+      if (e instanceof NotAllowed) throw e;
+      throw new DeployError(failureCode(e), `Upload failed; nothing on the live site changed (${(e as Error).message})`);
     }
 
     // Phase 2: rename into place, delete last.
@@ -708,9 +808,14 @@ export class DeployCore {
       for (const path of deletes) {
         const st = await latest.stat(path);
         if (!st) continue;
-        if (fingerprint(st) !== seen.get(path)) await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause);
+        if (fingerprint(st) !== seen.get(path) && !(await this.assertUnchanged(fs, path, previous.get(path) ?? null, st, cause, true))) continue;
         attempted.add(path);
-        await fs.remove(path);
+        try {
+          await fs.remove(path);
+        } catch (e) {
+          if (unreachable(e) || (await fs.stat(path))) throw e;
+          attempted.delete(path); // someone else deleted it since the last look: done, and not ours to put back
+        }
       }
       // Without this record nobody could undo the publish, so a failure here rolls back as well.
       recording = true;
@@ -724,7 +829,7 @@ export class DeployCore {
       if (recording) console.error(JSON.stringify({ t: this.now().toISOString(), event: 'release_not_recorded', siteId, releaseId, error: String((e as Error).message).slice(0, 160) }));
       if (!stuck.length && e instanceof ChangedMeanwhile) throw new DeployError(e.code, `${e.message}. Nothing was published: changes already applied were rolled back`, e.paths);
       const why = recording ? 'Publish failed (the history could not be saved).' : `Publish failed (${(e as Error).message}).`;
-      if (!stuck.length) throw new DeployError('publish_failed', `${why} Changes already applied were rolled back.`);
+      if (!stuck.length) throw new DeployError(failureCode(e), `${why} Changes already applied were rolled back.`);
       const paths = stuck.map((f) => f.path);
       const state = 'These files may already have the new version and could not be put back.';
       const kept = await this.record(siteId, recording ? randomUUID() : releaseId, cause, byApp, stuck.map((f) => ({ ...f, unconfirmed: true }))).catch((err: Error) => {
@@ -740,17 +845,32 @@ export class DeployCore {
       );
     }
 
+    await this.removeEmptiedDirs(fs, deletes);
     return release;
   }
 
   /**
    * Compares a live file with what the publish check saw, right before replacing or deleting it. The uploads in
    * between can take a while, and a file the client saved meanwhile is in no saved copy: it would be lost for good.
-   * `st`: the file as just listed.
+   * `st`: the file as just listed. `deleting`: the file is to be deleted, so it may be gone already. Returns whether it is there.
    */
-  private async assertUnchanged(fs: SiteFs, path: string, before: Buffer | null, st: SiteEntry | null, cause: Release['cause']): Promise<void> {
-    const same = st ? before !== null && st.size === before.length && sha256(await fs.read(path)) === sha256(before) : before === null;
+  private async assertUnchanged(fs: SiteFs, path: string, before: Buffer | null, st: SiteEntry | null, cause: Release['cause'], deleting = false): Promise<boolean> {
+    let same = before === null;
+    if (st) {
+      let now: Buffer | null = null;
+      if (before !== null && st.size === before.length) {
+        try {
+          now = await fs.read(path);
+        } catch (e) {
+          // Removed since it was listed: a change on the live site, not a failure of the server.
+          if (unreachable(e) || (await fs.stat(path))) throw e;
+          if (deleting) return false;
+        }
+      }
+      same = now !== null && sha256(now) === sha256(before!);
+    }
     if (!same) throw new ChangedMeanwhile(cause === 'revert' ? 'drift' : 'conflict', 'The live site changed while this was being applied', [path]);
+    return st !== null;
   }
 
   private async isRecorded(siteId: string, id: string): Promise<boolean> {
@@ -781,6 +901,37 @@ export class DeployCore {
       console.error(JSON.stringify({ t: this.now().toISOString(), event: 'release_prune_failed', siteId, error: (e as Error).message.slice(0, 160) }));
     }
     return release;
+  }
+
+  /**
+   * After deletes, removes the folders they left empty (deepest first, never the web root), so a deleted
+   * page answers "not found" instead of the server's 403 for a folder without an index. Best effort: the
+   * release is already recorded, and a revert re-creates any folder it needs when it writes files back.
+   */
+  private async removeEmptiedDirs(fs: SiteFs, deletes: Set<string>): Promise<void> {
+    if (!fs.removeEmptyDir || deletes.size === 0) return;
+    const dirs = new Set<string>();
+    for (const p of deletes) for (let d = dirOf(p); d; d = dirOf(d)) dirs.add(d);
+    const deepestFirst = [...dirs].sort((a, b) => b.split('/').length - a.split('/').length || a.localeCompare(b));
+    // The release is already live and recorded: this clean-up must not hold the publish (and the site lock) for
+    // long. At most EMPTIED_DIRS_MAX folders and EMPTIED_DIRS_BUDGET_MS in all; a listing that fails (the
+    // connection, not the folder) stops it.
+    const deadline = Date.now() + EMPTIED_DIRS_BUDGET_MS;
+    for (const d of deepestFirst.slice(0, EMPTIED_DIRS_MAX)) {
+      if (Date.now() > deadline) return;
+      let empty: boolean;
+      try {
+        empty = (await fs.list(d)).length === 0;
+      } catch {
+        return;
+      }
+      if (!empty) continue;
+      try {
+        await fs.removeEmptyDir(d);
+      } catch {
+        // Not empty after all, kept on purpose (removeEmptyDir), or the server refused: leave it.
+      }
+    }
   }
 
   /** Puts files back as they were, trying again for a while when the connection is the problem. Returns the ones it couldn't. */

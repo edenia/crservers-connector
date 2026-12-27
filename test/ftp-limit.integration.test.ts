@@ -13,6 +13,7 @@ import { readDeployMarker } from '../src/deploy/deploymarker.js';
 import { readSiteGuide } from '../src/deploy/siteguide.js';
 import { SITE_GUIDE } from '../src/deploy/paths.js';
 import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../src/deploy/stores.js';
+import { claimFtpPorts } from './ftp-ports.js';
 
 /**
  * A real FTP server behind a proxy that counts control connections and can refuse or cut them, the way a hosting
@@ -40,8 +41,8 @@ let lose: ((answer: string) => boolean) | null = null;
 let cut: ((command: string) => boolean) | null = null;
 
 beforeAll(async () => {
-  const back = 41000 + Math.floor(Math.random() * 10000);
-  ftp = new FtpSrv({ url: `ftp://127.0.0.1:${back}`, pasv_url: '127.0.0.1', pasv_min: back + 1, pasv_max: back + 400, anonymous: false, greeting: 'test', log: quietLog });
+  const { port: back, ...pasv } = await claimFtpPorts();
+  ftp = new FtpSrv({ url: `ftp://127.0.0.1:${back}`, pasv_url: '127.0.0.1', ...pasv, anonymous: false, greeting: 'test', log: quietLog });
   ftp.on('login', (_: unknown, resolve: (o: { root: string }) => void) => resolve({ root }));
   await ftp.listen();
   proxy = createServer((c: Socket) => {
@@ -253,6 +254,42 @@ describe('a refused connection is never a missing file', () => {
     expect(r.every((x) => /try again/.test(x.error ?? ''))).toBe(true);
     expect((await core.writeFiles(d.id, 's', fs, files)).every((x) => x.ok)).toBe(true);
     expect((await core.preview(d.id, 's', fs)).conflicts).toEqual([]);
+    await fs.close();
+  });
+});
+
+describe('big drafts', () => {
+  const names = Array.from({ length: 40 }, (_, i) => `f${i}.html`);
+  const files = [...names.map((n) => `nueva/fotos/${n}`), ...names.map((n) => `assets/${n}`)].map((path) => ({ path, content: Buffer.from('new') }));
+
+  it('looks each folder up once instead of once per file, in folders that exist and in new ones', async () => {
+    const core = newCore();
+    const fs = site();
+    const d = await core.startDraft('s', fs, 'test');
+    let listings = 0;
+    cut = (cmd) => (/^(MLSD|LIST)/i.test(cmd) && listings++, false);
+    expect((await core.writeFiles(d.id, 's', fs, files)).every((r) => r.ok)).toBe(true);
+    expect((await core.preview(d.id, 's', fs)).added).toHaveLength(80);
+    expect(listings).toBeLessThan(30); // 320 with one lookup per file
+    await core.publish(d.id, 's', fs, 'test');
+    expect([live('nueva/fotos/f0.html'), live('assets/f39.html')]).toEqual(['new', 'new']);
+    await fs.close();
+  });
+
+  it('still sees files that others add, change or remove after the draft looked', async () => {
+    const core = newCore();
+    const fs = site();
+    const d = await core.startDraft('s', fs, 'test');
+    await core.writeFiles(d.id, 's', fs, [...files, { path: 'index.html', content: Buffer.from('v2') }, { path: 'old.html', content: Buffer.from('v2') }]);
+    expect((await core.preview(d.id, 's', fs)).conflicts).toEqual([]);
+    mkdirSync(join(root, 'nueva', 'fotos'), { recursive: true });
+    writeFileSync(join(root, 'nueva', 'fotos', 'f3.html'), 'someone else');
+    writeFileSync(join(root, 'index.html'), 'someone else');
+    rmSync(join(root, 'old.html'));
+    const conflicts = ['index.html', 'nueva/fotos/f3.html', 'old.html'];
+    await expect(core.publish(d.id, 's', fs, 'test')).rejects.toMatchObject({ code: 'conflict', paths: conflicts });
+    expect((await core.preview(d.id, 's', fs)).conflicts).toEqual(conflicts);
+    expect(live('nueva/fotos/f3.html')).toBe('someone else');
     await fs.close();
   });
 });

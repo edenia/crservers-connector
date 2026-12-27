@@ -50,6 +50,7 @@ interface ApprovalRow {
   release_number: number | null;
   session_hash: string | null;
   session_expires_at: Date | null;
+  created_at: Date;
   expires_at: Date;
 }
 
@@ -102,6 +103,8 @@ const T = {
     partialBody: 'Se perdió la conexión con el servidor durante la publicación y algunos archivos pueden haber quedado con la versión nueva. La versión anterior está guardada: en unos minutos, pídale a su asistente que revierta la versión marcada como incompleta en el historial.',
     unrecordedBody: 'Se perdió la conexión durante la publicación y algunos archivos pueden haber quedado con la versión nueva. No pudimos guardar el historial: contacte a soporte.',
     otherSiteBody: 'No se cambió nada en su sitio: el borrador toca carpetas de otro sitio de este hosting (un subdominio). Pídale al asistente que las quite del borrador.',
+    pausedBody: 'No se cambió nada en su sitio: la publicación está pausada. Contacte a soporte.',
+    disconnectedBody: 'No se cambió nada en su sitio: el asistente que pidió este cambio ya no está conectado a él. Si lo conectó de nuevo, pídale que lo publique otra vez.',
     notOwnerTitle: 'No se pudo verificar',
     notOwnerBody: 'La cuenta con la que inició sesión no administra este sitio.',
   },
@@ -132,6 +135,8 @@ const T = {
     partialBody: 'The connection to the server was lost while publishing, and some files may already have the new version. The previous version is saved: in a few minutes, ask your assistant to revert the release marked incomplete in the history.',
     unrecordedBody: 'The connection was lost while publishing, and some files may already have the new version. We could not save the history: please contact support.',
     otherSiteBody: 'Nothing changed on your site: the draft touches folders that belong to another site in this hosting account (a subdomain). Ask the assistant to remove them from the draft.',
+    pausedBody: 'Nothing changed on your site: publishing is paused. Please contact support.',
+    disconnectedBody: 'Nothing changed on your site: the assistant that asked for this change is no longer connected to it. If you connected it again, ask it to publish once more.',
     notOwnerTitle: "Couldn't verify",
     notOwnerBody: "The account you signed in with doesn't manage this site.",
   },
@@ -165,7 +170,11 @@ export class ApprovalService {
     )).rows[0];
     if (prev?.status === 'approved') return { status: 'approved', release: prev.release_number! };
     if (prev?.status === 'rejected') return { status: 'rejected' };
-    if (prev && prev.expires_at > new Date()) return { status: 'pending', url: this.url(prev.id), expiresAt: prev.expires_at };
+    if (prev && prev.expires_at > new Date()) {
+      // Same link, but it now belongs to the connection asking: the app may have reconnected since, or another app shares the draft.
+      await this.d.pool.query(`UPDATE approvals SET client_id = $2, created_at = now() WHERE id = $1 AND status = 'pending'`, [prev.id, input.clientId]);
+      return { status: 'pending', url: this.url(prev.id), expiresAt: prev.expires_at };
+    }
 
     const id = randomUUID();
     const expiresAt = new Date(Math.min(input.draftExpiresAt.getTime(), Date.now() + APPROVAL_TTL_S * 1000));
@@ -273,7 +282,7 @@ export class ApprovalService {
     }
     const fs = await this.d.openFs(site.id);
     try {
-      const rel = await this.d.core.publish(a.draft_id, site.id, fs, a.client_id, a.draft_version, blocked);
+      const rel = await this.d.core.publish(a.draft_id, site.id, fs, a.client_id, a.draft_version, blocked, () => this.d.sites.checkMayPublish(site.id, { clientId: a.client_id, connectedBy: a.created_at }));
       await this.d.pool.query(`UPDATE approvals SET status = 'approved', release_number = $2, decided_at = now() WHERE id = $1`, [a.id, rel.number]);
       await this.d.audit.add(site.id, a.client_id, 'publish', { release: rel.number, files: rel.files.map((f) => f.path), approved_in_browser: true, approval_id: a.id });
       return void res.redirect(303, `/approve/${a.id}`);
@@ -282,6 +291,7 @@ export class ApprovalService {
       if (e.code === 'not_previewed' || e.code === 'not_found' || e.code === 'expired') return this.message(res, lang, 409, t.expiredTitle, t.changedBody);
       if (e.code === 'conflict') return this.message(res, lang, 409, t.failedTitle, t.conflictBody);
       if (e.code === 'other_site') return this.message(res, lang, 409, t.failedTitle, t.otherSiteBody);
+      if (e.code === 'paused' || e.code === 'disconnected') return this.message(res, lang, 409, t.failedTitle, e.code === 'paused' ? t.pausedBody : t.disconnectedBody);
       console.error('approved publish failed', e.code, e.message);
       if (e.code === 'login_refused') return this.message(res, lang, 502, t.failedTitle, t.accessBody);
       // A failed publish names files only when it could not put them back.

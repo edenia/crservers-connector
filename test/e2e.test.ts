@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PgClientsStore } from '../src/auth/clients.js';
 import type { ClientAreaApi, ClientAreaGrant, FeedbackTicket, LayoutSite } from '../src/auth/clientarea.js';
 import { FEEDBACK_PER_DAY, FeedbackService } from '../src/feedback/feedback.js';
@@ -11,6 +11,8 @@ import { LayoutSync } from '../src/auth/layout.js';
 import { ConnectorOAuthProvider } from '../src/auth/provider.js';
 import { verifyReq } from '../src/auth/req.js';
 import { migrate } from '../src/db/migrate.js';
+import { FTPError } from 'basic-ftp';
+import { FtpLogins, ftpLogins } from '../src/deploy/ftplogins.js';
 import { DeployCore } from '../src/deploy/core.js';
 import { AuditLog, PgBlobStore, PgDraftStore, PgReleaseStore } from '../src/deploy/pgstores.js';
 import { SupportLog } from '../src/db/support.js';
@@ -51,6 +53,14 @@ const liveFetches: string[] = [];
 let sitesRepo: SiteRepo;
 /** The client area's current layout per hosting service; unset = what the connector already stores. */
 const layouts = new Map<number, LayoutSite[] | 'down'>();
+/** While set, the client area's layout answer waits for it (a slow client area). */
+let layoutGate: Promise<void> | undefined;
+let layoutSync: LayoutSync;
+/**
+ * Waits until no layout refresh runs. Every call starts one in the background, and a publish joins the one it finds: a
+ * test that changes the layout, or holds the answer back, must not start while an older one is still on its way.
+ */
+const layoutIdle = () => vi.waitFor(() => expect((layoutSync as unknown as { inflight: Map<number, unknown> }).inflight.size).toBe(0), { timeout: 5000, interval: 5 });
 /** Feedback tickets the (fake) client area opened; 'down' makes it refuse. */
 const tickets: FeedbackTicket[] = [];
 let ticketsDown = false;
@@ -63,6 +73,7 @@ const clientArea: ClientAreaApi = {
     return { ticket: String(900 + tickets.length) };
   },
   layout: async (serviceId) => {
+    await layoutGate;
     const l = layouts.get(serviceId);
     if (l === 'down') throw new Error('client area down');
     return l ?? (await sitesRepo.byService(serviceId)).map((s) => ({ domain: s.domain, kind: s.kind, protected_dirs: s.protectedDirs }));
@@ -111,7 +122,7 @@ beforeAll(async () => {
   const audit = new AuditLog(pool);
   const appName = (id: string) => clientsForNames.displayName(id);
   // maxAge 0: every call asks the (fake) client area, so layout changes show up immediately.
-  const layout = new LayoutSync(sites, clientArea, 0);
+  const layout = (layoutSync = new LayoutSync(sites, clientArea, 0));
   const approvals = new ApprovalService({ pool, sites, core, audit, openFs: async () => siteFs, preview, clientArea, clientAreaUrl: CA_URL, reqKey, publicUrl: base, appName, layout });
   const fetchUrl = async (url: string) => {
     if (url.endsWith('/foto.png')) return { data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]), contentType: 'image/png', finalUrl: url };
@@ -127,8 +138,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await new Promise((r) => server.close(r));
-  await pool.query(`DROP SCHEMA ${schema} CASCADE`);
-  await pool.end();
+  await pool.end(); // waits for queries still running: dropping the schema under one can deadlock
+  const admin = new pg.Pool({ connectionString: DB });
+  await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+  await admin.end();
 });
 
 /** Raw JSON-RPC call to /mcp (stateless server: no initialize needed). */
@@ -455,8 +468,8 @@ describe('authorization code flow', () => {
 
 /** Runs the whole sign-in and returns an access token for the given client-area permission. */
 let sharedClientId: string | undefined; // /register is rate limited per IP
-async function connect(permission: 'publish' | 'preview'): Promise<string> {
-  const clientId = (sharedClientId ??= await register());
+async function connect(permission: 'publish' | 'preview', app?: string): Promise<string> {
+  const clientId = app ?? (sharedClientId ??= await register());
   const { cookie, verifier, payload } = await startAuthorize(clientId);
   const caCode = `ca-${permission}-${payload.rid}`;
   caResults.set(caCode, { client_id: 12, account_id: 15, domain: 'uat.example', server_id: '6', scope: permission });
@@ -841,6 +854,81 @@ describe('approval link', () => {
     expect(after.data).toMatchObject({ approved_in_browser: true, release: expect.any(Number) });
     const log = await call(c, 'get_activity_log', { limit: 3 });
     expect(log.data.events[0]).toMatchObject({ action: 'publish', approved_in_browser: true, files_changed: 1 });
+    await c.close();
+  });
+
+  it('approving waits for a slow client area, and is refused for a new subdomain\'s folder or without an answer', async () => {
+    const c = await mcpClient(await connect('publish'));
+    const { data: d } = await call(c, 'start_changeset');
+    await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'nuevo/index.html', content: 'x' }] });
+    await call(c, 'preview_changeset', { changeset_id: d.changeset_id });
+    const { path, session } = await signInToApprove((await call(c, 'publish', { changeset_id: d.changeset_id })).data.approval_url);
+    const approve = () =>
+      fetch(`${base}${path}`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: session!, origin: base }, body: 'decision=approve' });
+    const before = (await sitesRepo.byAccount(15))!;
+    let open!: () => void;
+    try {
+      await layoutIdle();
+      layouts.set(15, 'down');
+      expect((await approve()).status).toBe(503);
+
+      await layoutIdle();
+      layouts.set(15, [{ domain: before.domain, kind: before.kind, protected_dirs: [...before.protectedDirs, 'nuevo'] }]);
+      layoutGate = new Promise((r) => (open = r));
+      let answered = false;
+      const res = approve().finally(() => (answered = true));
+      await new Promise((r) => setTimeout(r, 200));
+      expect(answered).toBe(false);
+      open();
+      expect((await res).status).toBe(409);
+      expect(siteFs.files.has('nuevo/index.html')).toBe(false);
+    } finally {
+      open?.();
+      layoutGate = undefined;
+      await layoutIdle();
+      layouts.delete(15);
+      await sitesRepo.setLayout(before.id, before.kind, before.protectedDirs);
+      await c.close();
+    }
+  });
+
+  it('approving publishes nothing for a site that is suspended or that the app is no longer connected to', async () => {
+    const token = await connect('publish');
+    const c = await mcpClient(token);
+    const id = await draftTouchingHome(c, '<h1>pausado</h1>');
+    const before = siteFs.text('index.html');
+    const { path, session } = await signInToApprove((await call(c, 'publish', { changeset_id: id })).data.approval_url);
+    const approve = () =>
+      fetch(`${base}${path}`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: session!, origin: base }, body: 'decision=approve' });
+    const siteId = (await sitesRepo.byAccount(15))!.id;
+    const live = (await pool.query('SELECT g.id FROM grants g JOIN grant_sites gs ON gs.grant_id = g.id WHERE gs.site_id = $1 AND g.revoked_at IS NULL', [siteId])).rows.map((r) => r.id);
+    try {
+      await sendEvent(15, 'suspend');
+      const paused = await approve();
+      expect(paused.status).toBe(409);
+      expect(await paused.text()).toContain('la publicación está pausada');
+      await sendEvent(15, 'unsuspend');
+
+      await pool.query('UPDATE grants SET revoked_at = now() WHERE id = ANY($1::uuid[])', [live]);
+      const gone = await approve();
+      expect(gone.status).toBe(409);
+      expect(await gone.text()).toContain('ya no está conectado');
+      expect(siteFs.text('index.html')).toBe(before);
+    } finally {
+      await sendEvent(15, 'unsuspend');
+      await pool.query('UPDATE grants SET revoked_at = NULL WHERE id = ANY($1::uuid[])', [live]);
+    }
+    // The same app connected again after it asked (as a new owner would) doesn't count.
+    await connect('publish');
+    await pool.query('UPDATE grants SET revoked_at = now() WHERE id = ANY($1::uuid[])', [live]);
+    expect((await approve()).status).toBe(409);
+    await pool.query('UPDATE grants SET revoked_at = now() WHERE revoked_at IS NULL AND id IN (SELECT grant_id FROM grant_sites WHERE site_id = $1)', [siteId]);
+    // Connected again under another registration: once it asks, the same link is its own.
+    const again = await mcpClient(await connect('publish', await register()));
+    expect(new URL((await call(again, 'publish', { changeset_id: id })).data.approval_url).pathname).toBe(path); // the same link
+    expect((await approve()).status).toBe(303);
+    expect(siteFs.text('index.html')).toBe('<h1>pausado</h1>');
+    await again.close();
     await c.close();
   });
 
@@ -1289,6 +1377,16 @@ describe('automatic site setup', () => {
     await c.close();
   });
 
+  it('connecting an app again frees a login the server refused; other calls do not', async () => {
+    const [mine, other] = ['crsconnect@uat.example', 'crsconnect@otro.example'].map((user) => FtpLogins.id('iwx.test:21', user, 'pw')) as [string, string];
+    for (const id of [mine, other]) await ftpLogins.login(id, () => Promise.reject(new FTPError({ code: 530, message: '530 Login incorrect.' }))).catch(() => undefined);
+    await siteInfo('not-a-token');
+    expect(() => ftpLogins.check(mine)).toThrow(/contact support/);
+    await connect('preview');
+    expect(() => ftpLogins.check(mine)).not.toThrow();
+    expect(() => ftpLogins.check(other)).toThrow(/contact support/);
+  });
+
   it('ownership change revokes connections but leaves the site active', async () => {
     await sendEvent(77, 'unsuspend');
     const { token } = await connectWith({ client_id: 30, account_id: 77, domain: 'nuevo.example', server_id: '6', scope: 'publish' });
@@ -1354,9 +1452,9 @@ describe('several sites per hosting service and per connection', () => {
   const multi = (sites: NonNullable<ClientAreaGrant['sites']>, scope: 'publish' | 'preview' = 'publish'): ClientAreaGrant => ({
     client_id: 40, account_id: sites[0]!.account_id, domain: sites[0]!.domain, server_id: '6', scope, sites,
   });
-  const MAIN = { account_id: 88, domain: 'selva.example', kind: 'main' as const, protected_dirs: ['dev'] };
-  const SECOND = { account_id: 88, domain: 'carrot.example', kind: 'secondary' as const, protected_dirs: [] };
-  const SUB = { account_id: 88, domain: 'dev.selva.example', kind: 'subdomain' as const, protected_dirs: [] };
+  const MAIN = { account_id: 88, domain: 'main.example', kind: 'main' as const, protected_dirs: ['dev'] };
+  const SECOND = { account_id: 88, domain: 'beta.example', kind: 'secondary' as const, protected_dirs: [] };
+  const SUB = { account_id: 88, domain: 'dev.main.example', kind: 'subdomain' as const, protected_dirs: [] };
   async function api(path: string, payload: Record<string, unknown>) {
     const body = JSON.stringify({ ...payload, at: Math.floor(Date.now() / 1000), nonce: randomBytes(12).toString('base64url') });
     const sig = createHmac('sha256', reqKey).update(body).digest('base64url');
@@ -1367,20 +1465,20 @@ describe('several sites per hosting service and per connection', () => {
 
   it('one connection covers every chosen site; each gets its own deploy user on first use', async () => {
     const r = await connectWith(multi([
-      { ...MAIN, site_setup: setup('crsconnect@selva.example') },
-      { ...SECOND, site_setup: setup('crsconnect1a2b3c4d@selva.example') },
-      { ...SUB, site_setup: setup('crsconnect9f8e7d6c@selva.example') },
+      { ...MAIN, site_setup: setup('crsconnect@main.example') },
+      { ...SECOND, site_setup: setup('crsconnect1a2b3c4d@main.example') },
+      { ...SUB, site_setup: setup('crsconnect9f8e7d6c@main.example') },
     ]));
     expect(r.error).toBeNull();
     token = r.token!;
     expect((await sitesRepo.byService(88)).map((x) => [x.domain, x.kind])).toEqual([
-      ['selva.example', 'main'], ['carrot.example', 'secondary'], ['dev.selva.example', 'subdomain'],
+      ['main.example', 'main'], ['beta.example', 'secondary'], ['dev.main.example', 'subdomain'],
     ]);
-    expect((await sitesRepo.ftpConfig((await sitesRepo.byAccount(88, 'carrot.example'))!.id)).user).toBe('crsconnect1a2b3c4d@selva.example');
-    expect((await sitesRepo.byAccount(88))!.domain).toBe('selva.example'); // no domain: the main one
+    expect((await sitesRepo.ftpConfig((await sitesRepo.byAccount(88, 'beta.example'))!.id)).user).toBe('crsconnect1a2b3c4d@main.example');
+    expect((await sitesRepo.byAccount(88))!.domain).toBe('main.example'); // no domain: the main one
 
     const c = await mcpClient(token);
-    expect((await call(c, 'list_sites')).data.sites.map((x: Structured) => x.domain)).toEqual(['carrot.example', 'dev.selva.example', 'selva.example']);
+    expect((await call(c, 'list_sites')).data.sites.map((x: Structured) => x.domain)).toEqual(['beta.example', 'dev.main.example', 'main.example']);
     await c.close();
   });
 
@@ -1388,22 +1486,22 @@ describe('several sites per hosting service and per connection', () => {
     const c = await mcpClient(token);
     const ambiguous = await call(c, 'get_site_info');
     expect(ambiguous.isError).toBe(true);
-    expect(ambiguous.data.sites).toEqual(['carrot.example', 'dev.selva.example', 'selva.example']);
-    expect((await call(c, 'get_site_info', { site: 'https://www.carrot.example/' })).data).toMatchObject({ domain: 'carrot.example', type: 'secondary' });
+    expect(ambiguous.data.sites).toEqual(['beta.example', 'dev.main.example', 'main.example']);
+    expect((await call(c, 'get_site_info', { site: 'https://www.beta.example/' })).data).toMatchObject({ domain: 'beta.example', type: 'secondary' });
     expect((await call(c, 'get_site_info', { site: 'nope.example' })).isError).toBe(true);
 
-    const { data: d } = await call(c, 'start_changeset', { site: 'dev.selva.example' });
-    expect(d.site).toBe('dev.selva.example');
+    const { data: d } = await call(c, 'start_changeset', { site: 'dev.main.example' });
+    expect(d.site).toBe('dev.main.example');
     expect((await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'index.html', content: '<h1>dev</h1>' }] })).isError).toBe(false);
     expect((await call(c, 'preview_changeset', { changeset_id: d.changeset_id })).isError).toBe(false);
-    expect((await call(c, 'list_releases', { site: 'dev.selva.example' })).data.releases).toEqual([]);
+    expect((await call(c, 'list_releases', { site: 'dev.main.example' })).data.releases).toEqual([]);
     await c.close();
   });
 
   it('the parent site can read a subdomain folder but not change it', async () => {
     const c = await mcpClient(token);
-    expect((await call(c, 'get_site_info', { site: 'selva.example' })).data.other_site_folders).toEqual(['dev']);
-    const { data: d } = await call(c, 'start_changeset', { site: 'selva.example' });
+    expect((await call(c, 'get_site_info', { site: 'main.example' })).data.other_site_folders).toEqual(['dev']);
+    const { data: d } = await call(c, 'start_changeset', { site: 'main.example' });
     for (const [tool, args] of [
       ['write_files', { files: [{ path: 'dev/index.html', content: 'x' }] }],
       ['edit_file', { path: 'dev/index.html', edits: [{ old_text: 'a', new_text: 'b' }] }],
@@ -1419,32 +1517,58 @@ describe('several sites per hosting service and per connection', () => {
     await c.close();
   });
 
+  it('a layout answer is stored only if none was stored since it was asked for', async () => {
+    const site = (await sitesRepo.byAccount(88))!;
+    await sitesRepo.setLayout(site.id, site.kind, ['dev', 'nuevo']); // a sign-in, meanwhile
+    await sitesRepo.setLayout(site.id, site.kind, ['viejo'], new Date(0));
+    await sitesRepo.setLayout(site.id, site.kind, ['viejo'], null);
+    const now = (await sitesRepo.byId(site.id))!;
+    expect(now.protectedDirs).toEqual(['dev', 'nuevo']);
+    await sitesRepo.setLayout(site.id, site.kind, site.protectedDirs, now.layoutCheckedAt);
+    expect((await sitesRepo.byId(site.id))!.protectedDirs).toEqual(site.protectedDirs);
+  });
+
   it('a subdomain created after connecting is protected without reconnecting', async () => {
     const c = await mcpClient(token);
-    // Drafted while "shop" was still an ordinary folder of selva.example.
-    const { data: d } = await call(c, 'start_changeset', { site: 'selva.example' });
+    // Drafted while "shop" was still an ordinary folder of main.example.
+    const { data: d } = await call(c, 'start_changeset', { site: 'main.example' });
     expect((await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'shop/index.html', content: 'tienda' }] })).isError).toBe(false);
     expect((await call(c, 'preview_changeset', { changeset_id: d.changeset_id })).isError).toBe(false);
 
-    // The client then creates shop.selva.example in the panel: its folder is inside selva.example.
+    // The client then creates shop.main.example in the panel: its folder is inside main.example.
+    await layoutIdle();
     layouts.set(88, [
-      { domain: 'selva.example', kind: 'main', protected_dirs: ['dev', 'shop'] },
-      { domain: 'carrot.example', kind: 'secondary', protected_dirs: [] },
-      { domain: 'dev.selva.example', kind: 'subdomain', protected_dirs: [] },
-      { domain: 'shop.selva.example', kind: 'subdomain', protected_dirs: [] },
+      { domain: 'main.example', kind: 'main', protected_dirs: ['dev', 'shop'] },
+      { domain: 'beta.example', kind: 'secondary', protected_dirs: [] },
+      { domain: 'dev.main.example', kind: 'subdomain', protected_dirs: [] },
+      { domain: 'shop.main.example', kind: 'subdomain', protected_dirs: [] },
     ]);
     const pub = await call(c, 'publish', { changeset_id: d.changeset_id });
     expect(pub.isError).toBe(true);
     expect(pub.text).toContain('shop/');
     expect(siteFs.files.has('shop/index.html')).toBe(false);
     expect((await sitesRepo.byAccount(88))!.protectedDirs).toEqual(['dev', 'shop']);
-    expect((await call(c, 'get_site_info', { site: 'selva.example' })).data.other_site_folders).toEqual(['dev', 'shop']);
+    expect((await call(c, 'get_site_info', { site: 'main.example' })).data.other_site_folders).toEqual(['dev', 'shop']);
+
+    // The files can be taken out of the draft, and the rest is published. A file it doesn't hold stays refused.
+    expect((await call(c, 'delete_files', { changeset_id: d.changeset_id, paths: ['shop/index.html', 'shop/other.html'] })).text).toContain('shop/');
+    const out = await call(c, 'delete_files', { changeset_id: d.changeset_id, paths: ['shop/index.html'] });
+    expect(out.isError).toBe(false);
+    expect(out.text).toContain('taken out of the draft');
+    expect(out.text).not.toContain('marked for deletion');
+    expect(out.data.results).toEqual([{ path: 'shop/index.html', ok: true }]);
+    await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'resto.html', content: 'ok' }] });
+    expect((await call(c, 'preview_changeset', { changeset_id: d.changeset_id })).data).toMatchObject({ added: expect.arrayContaining(['resto.html']), deleted: [] });
+    expect((await call(c, 'publish', { changeset_id: d.changeset_id })).isError).toBe(false);
+    expect(siteFs.files.has('shop/index.html')).toBe(false);
+    expect(siteFs.text('resto.html')).toBe('ok');
 
     // New drafts can't touch it either.
-    const { data: d2 } = await call(c, 'start_changeset', { site: 'selva.example' });
+    const { data: d2 } = await call(c, 'start_changeset', { site: 'main.example' });
     expect((await call(c, 'write_files', { changeset_id: d2.changeset_id, files: [{ path: 'shop/x.html', content: 'x' }] })).isError).toBe(true);
 
     // If the client area can't confirm the layout, nothing is published; drafting still works.
+    await layoutIdle();
     layouts.set(88, 'down');
     expect((await call(c, 'write_files', { changeset_id: d2.changeset_id, files: [{ path: 'nosotros.html', content: 'ok' }] })).isError).toBe(false);
     expect((await call(c, 'preview_changeset', { changeset_id: d2.changeset_id })).isError).toBe(false);
@@ -1452,24 +1576,135 @@ describe('several sites per hosting service and per connection', () => {
     expect(down.isError).toBe(true);
     expect(down.text).toContain('Could not confirm the hosting layout');
     expect(siteFs.files.has('nosotros.html')).toBe(false);
+    await layoutIdle();
     layouts.delete(88);
     await c.close();
   });
 
-  it('removing access for one site keeps the connection for the others', async () => {
-    const page = await api('site', { service_id: 88, domain: 'carrot.example' });
-    expect(page.body.site).toMatchObject({ domain: 'carrot.example', kind: 'secondary' });
-    const conn = page.body.connections[0];
-    expect(conn.other_sites).toEqual(['dev.selva.example', 'selva.example']);
+  let mainId: string;
+  let mainGrants: string[];
 
-    expect((await api('revoke', { service_id: 88, domain: 'carrot.example', grant_id: conn.id })).body.revoked).toBe(1);
+  it('with a slow client area, drafting goes on at once but publish and undo wait and are refused for a new subdomain', async () => {
     const c = await mcpClient(token);
-    expect((await call(c, 'list_sites')).data.sites.map((x: Structured) => x.domain)).toEqual(['dev.selva.example', 'selva.example']);
-    expect((await call(c, 'get_site_info', { site: 'carrot.example' })).isError).toBe(true);
+    const { data: first } = await call(c, 'start_changeset', { site: 'main.example' });
+    await call(c, 'write_files', { changeset_id: first.changeset_id, files: [{ path: 'blog/index.html', content: 'v1' }] });
+    await call(c, 'preview_changeset', { changeset_id: first.changeset_id });
+    const live = await call(c, 'publish', { changeset_id: first.changeset_id });
+    expect(live.isError).toBe(false);
+
+    // blog.main.example is created in the panel; the client area is slow to say so.
+    const before = (await sitesRepo.byAccount(88))!.protectedDirs;
+    await layoutIdle();
+    layouts.set(88, [{ domain: 'main.example', kind: 'main', protected_dirs: [...before, 'blog'] }]);
+    let open!: () => void;
+    layoutGate = new Promise((r) => (open = r));
+    try {
+      const { data: d } = await call(c, 'start_changeset', { site: 'main.example' });
+      expect((await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'blog/index.html', content: 'v2' }] })).isError).toBe(false);
+      expect((await call(c, 'preview_changeset', { changeset_id: d.changeset_id })).isError).toBe(false);
+
+      let answered = 0;
+      const publish = call(c, 'publish', { changeset_id: d.changeset_id }).finally(() => answered++);
+      const undo = call(c, 'revert_release', { site: 'main.example', release: live.data.release }).finally(() => answered++);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(answered).toBe(0);
+      open();
+      for (const r of [await publish, await undo]) {
+        expect(r.isError).toBe(true);
+        expect(r.text).toContain('blog/');
+      }
+      expect(siteFs.files.get('blog/index.html')!.data.toString()).toBe('v1');
+    } finally {
+      open();
+      layoutGate = undefined;
+      await layoutIdle();
+      layouts.delete(88);
+      await c.close();
+    }
+  });
+
+  it('publish obeys "approve every publish" when the owner turns it on while it waits for the layout', async () => {
+    const c = await mcpClient(token);
+    const { data: d } = await call(c, 'start_changeset', { site: 'main.example' });
+    await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'nota.html', content: 'x' }] });
+    await call(c, 'preview_changeset', { changeset_id: d.changeset_id });
+    let open!: () => void;
+    await layoutIdle();
+    layoutGate = new Promise((r) => (open = r));
+    try {
+      const publish = call(c, 'publish', { changeset_id: d.changeset_id });
+      await new Promise((r) => setTimeout(r, 200));
+      await api('settings', { service_id: 88, domain: 'main.example', approve_every_publish: true });
+      open();
+      expect((await publish).data).toMatchObject({ needs_approval: true, reasons: ['always'] });
+      expect(siteFs.files.has('nota.html')).toBe(false);
+    } finally {
+      open();
+      layoutGate = undefined;
+      await api('settings', { service_id: 88, domain: 'main.example', approve_every_publish: false });
+      await c.close();
+    }
+  });
+
+  it.each([
+    ['suspended', () => sendEvent(88, 'suspend'), () => sendEvent(88, 'unsuspend'), 'pausada'],
+    ['taken out of the connection', () => pool.query('DELETE FROM grant_sites WHERE site_id = $1', [mainId]), () => pool.query('INSERT INTO grant_sites (grant_id, site_id) SELECT unnest($1::uuid[]), $2', [mainGrants, mainId]), 'ya no incluye este sitio'],
+  ])('publish and undo stop when the site is %s while they wait, and work again afterwards', async (_what, change, back, message) => {
+    const c = await mcpClient(token);
+    const { data: first } = await call(c, 'start_changeset', { site: 'main.example' });
+    await call(c, 'write_files', { changeset_id: first.changeset_id, files: [{ path: 'pausa.html', content: 'v1' }] });
+    await call(c, 'preview_changeset', { changeset_id: first.changeset_id });
+    const live = await call(c, 'publish', { changeset_id: first.changeset_id });
+    const { data: d } = await call(c, 'start_changeset', { site: 'main.example' });
+    await call(c, 'write_files', { changeset_id: d.changeset_id, files: [{ path: 'pausa.html', content: 'v2' }] });
+    await call(c, 'preview_changeset', { changeset_id: d.changeset_id });
+    mainId = (await sitesRepo.byAccount(88))!.id;
+    mainGrants = (await pool.query('SELECT grant_id FROM grant_sites WHERE site_id = $1', [mainId])).rows.map((r) => r.grant_id);
+    const before = [...siteFs.files.keys()].sort();
+    const waits = vi.spyOn(LayoutSync.prototype, 'fresh');
+    let open!: () => void;
+    layoutGate = new Promise((r) => (open = r));
+    let changed = false;
+    try {
+      const publish = call(c, 'publish', { changeset_id: d.changeset_id });
+      const undo = call(c, 'revert_release', { site: 'main.example', release: live.data.release });
+      await vi.waitFor(() => expect(waits.mock.calls.filter(([, strict]) => strict)).toHaveLength(2), 4000); // both are past the first check
+      changed = true;
+      await change();
+      open();
+      for (const r of [await publish, await undo]) {
+        expect(r.isError).toBe(true);
+        expect(r.text).toContain(message);
+      }
+      expect(siteFs.text('pausa.html')).toBe('v1');
+      expect([...siteFs.files.keys()].sort()).toEqual(before); // no temporary files left
+      await back();
+      changed = false;
+      expect((await call(c, 'publish', { changeset_id: d.changeset_id })).isError).toBe(false); // the draft was kept
+      expect(siteFs.text('pausa.html')).toBe('v2');
+    } finally {
+      open();
+      layoutGate = undefined;
+      waits.mockRestore();
+      if (changed) await back();
+      await c.close();
+    }
+  });
+
+  it('removing access for one site keeps the connection for the others', async () => {
+    const page = await api('site', { service_id: 88, domain: 'beta.example' });
+    expect(page.body.site).toMatchObject({ domain: 'beta.example', kind: 'secondary' });
+    const conn = page.body.connections[0];
+    expect(conn.other_sites).toEqual(['dev.main.example', 'main.example']);
+
+    expect((await api('revoke', { service_id: 88, domain: 'beta.example', grant_id: conn.id })).body.revoked).toBe(1);
+    const c = await mcpClient(token);
+    expect((await call(c, 'list_sites')).data.sites.map((x: Structured) => x.domain)).toEqual(['dev.main.example', 'main.example']);
+    expect((await call(c, 'get_site_info', { site: 'beta.example' })).isError).toBe(true);
     await c.close();
 
-    expect((await api('settings', { service_id: 88, domain: 'dev.selva.example', approve_every_publish: true })).body.approve_every_publish).toBe(true);
-    expect((await sitesRepo.byAccount(88, 'dev.selva.example'))!.approveEveryPublish).toBe(true);
+    expect((await api('settings', { service_id: 88, domain: 'dev.main.example', approve_every_publish: true })).body.approve_every_publish).toBe(true);
+    expect((await sitesRepo.byAccount(88, 'dev.main.example'))!.approveEveryPublish).toBe(true);
     expect((await sitesRepo.byAccount(88))!.approveEveryPublish).toBe(false);
   });
 
@@ -1478,7 +1713,7 @@ describe('several sites per hosting service and per connection', () => {
     expect((await sitesRepo.byService(88)).every((x) => x.status === 'frozen')).toBe(true);
     const c = await mcpClient(token);
     expect((await call(c, 'list_sites')).data.sites.every((x: Structured) => x.status === 'paused')).toBe(true);
-    expect((await call(c, 'get_site_info', { site: 'selva.example' })).text).toContain('pausada');
+    expect((await call(c, 'get_site_info', { site: 'main.example' })).text).toContain('pausada');
     await c.close();
     await sendEvent(88, 'unsuspend');
     expect((await sitesRepo.byService(88)).every((x) => x.status === 'active')).toBe(true);
@@ -1686,7 +1921,7 @@ describe('site guide (.htcrservers-guide.md)', () => {
       const next = await call(c, 'start_changeset');
       expect(next.text).toContain('follow it for every change');
       expect(next.data.site_guide.text).toBe('# Guía\n- Los eventos nuevos van arriba.');
-      expect(next.data.site_guide.updated_at).toBeNull(); // MemorySiteFs times aren't MLSD
+      expect(next.data.site_guide.updated_at).toMatch(/^\d{4}-\d{2}-\d{2}T/); // MemorySiteFs gives MLSD-like ISO times
       const e = await call(c, 'edit_file', { changeset_id: next.data.changeset_id, path: '.htcrservers-guide.md', edits: [{ old_text: 'arriba.', new_text: 'arriba.\n- Tono cercano, de usted.' }] });
       expect(e.text).toContain('1 cambio');
       expect((await call(c, 'read_file', { path: '.htcrservers-guide.md', changeset_id: next.data.changeset_id })).data.text).toContain('Tono cercano');

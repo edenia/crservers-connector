@@ -189,6 +189,8 @@ const ERROR_TEXT: Record<string, string> = {
   not_revertible: 'Esa versión ya no está en el historial de deshacer (se guardan las últimas 5). / That release is no longer in the undo history (last 5 kept).',
   publish_failed: 'La publicación falló. / Publish failed.',
   publish_unrecorded: 'La publicación falló. / Publish failed.',
+  paused: 'La publicación está pausada para este sitio; contacte a soporte. / Publishing is paused for this site; contact support.',
+  disconnected: 'Esta conexión ya no incluye este sitio. / This connection no longer includes this site.',
   limit: 'Límite alcanzado. / Limit reached.',
   invalid: 'Solicitud no válida. / Invalid request.',
   unavailable: 'No se pudo conectar con el servidor del sitio; esto no dice nada sobre si el archivo existe. Intente de nuevo en un minuto; si continúa, contacte a soporte. / Could not connect to the site\'s server; this says nothing about whether the file exists. Try again in a minute; if it continues, contact support.',
@@ -215,6 +217,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
 
   const granted = () => deps.sites.byIds(extra.siteIds ?? []);
   const permission = extra.permission === 'publish' ? 'publish' : 'preview';
+  const mayPublish = (siteId: string) => deps.sites.checkMayPublish(siteId, extra.grantId ? { grantId: extra.grantId } : { clientId: auth.clientId });
 
   /** Resolves the site, opens file access, maps errors, always closes the connection. */
   const run = (pick: SitePick, fn: (ctx: Ctx, fs: () => Promise<SiteFs>) => Promise<CallToolResult>) => async (): Promise<CallToolResult> => {
@@ -232,7 +235,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
       site = r.site;
     }
     if (site.status !== 'active') return fail(`La publicación está pausada para ${site.domain}; contacte a soporte (${help('contact_support').es}). / Publishing is paused for ${site.domain}; contact support (${help('contact_support').en}).`);
-    // Picks up subdomains created since the client connected (falls back to the stored layout).
+    // The stored layout, refreshed in the background when it is old. publish and revert wait for a confirmed one.
     const current = deps.layout ? await deps.layout.fresh(site, false) : site;
     trace.siteId = current.id;
     trace.serviceId = current.serviceId;
@@ -586,10 +589,18 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
     { title: 'Delete files in draft', description: 'Marks files for deletion and saves that to the draft stored on CR Servers. The files are deleted from the live site only when the draft is published.', inputSchema: { changeset_id: z.string(), paths: z.array(z.string()).min(1).max(500) }, annotations: DRAFT },
     (a) =>
       run({ changesetId: a.changeset_id }, async ({ site, by }, fs) => {
-        const refused = refuseOtherSites(site, a.paths);
+        // A subdomain created after the draft was written: its files can't be published from here, so they may leave the draft.
+        const foreign = a.paths.filter((p) => protectedDir(site, normalizeSitePath(p)));
+        // Connect first when it is needed: a server that can't be reached must not leave half of the call done.
+        const live = foreign.length < a.paths.length ? await fs() : undefined;
+        const taken = foreign.length ? await deps.core.unstage(a.changeset_id, site.id, foreign, await by()) : [];
+        const rest = a.paths.filter((p) => !taken.includes(normalizeSitePath(p)));
+        const refused = refuseOtherSites(site, rest);
         if (refused) return refused;
-        const results = await deps.core.deleteFiles(a.changeset_id, site.id, await fs(), a.paths, await by());
-        return ok(`${results.filter((r) => r.ok).length} marcados para borrar. / marked for deletion.`, { results });
+        const results = [...taken.map((path) => ({ path, ok: true })), ...(live ? await deps.core.deleteFiles(a.changeset_id, site.id, live, rest, await by()) : [])];
+        const out = taken.length ? `${taken.length} fuera del borrador; el sitio publicado no cambia. / taken out of the draft; the live site is not changed. ` : '';
+        const marked = results.filter((r) => r.ok).length - taken.length;
+        return ok(marked || !taken.length ? `${out}${marked} marcados para borrar. / marked for deletion.` : out.trim(), { results });
       })(),
   );
 
@@ -647,7 +658,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
           if (!s.previewed) throw new DeployError('not_previewed', stalePreviewMessage(s.changedSincePreview));
           const blocked = refuseOtherSites(fresh, [...s.added, ...s.modified, ...s.deleted]);
           if (blocked) return blocked;
-          const reasons = approvalReasons(s, site);
+          const reasons = approvalReasons(s, fresh); // read after the wait: the owner may have just asked to approve every publish
           if (reasons.length) {
             const r = await deps.approvals.request({
               draftId: a.changeset_id, siteId: site.id, version: s.version, clientId, reasons,
@@ -664,7 +675,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
           }
         }
         const f = await fs();
-        const rel = await deps.core.publish(a.changeset_id, site.id, f, clientId, undefined, fresh.protectedDirs);
+        const rel = await deps.core.publish(a.changeset_id, site.id, f, clientId, undefined, fresh.protectedDirs, () => mayPublish(site.id));
         await deps.audit.add(site.id, clientId, 'publish', { release: rel.number, files: rel.files.map((x) => x.path) });
         const marker = await readDeployMarker(f).catch(() => null); // already published: never report that as failed
         return ok(`Publicado como versión #${rel.number}. Para deshacer: "revierta la versión #${rel.number}". / Published as release #${rel.number}.${marker ? `\n\n${deployNote(marker)}` : ''}`, {
@@ -697,7 +708,7 @@ export function buildMcpServer(deps: McpDeps, auth: AuthInfo, trace: Trace = {})
       run({ site: a.site }, async ({ site, permission, clientId }, fs) => {
         if (permission !== 'publish') return fail('Esta conexión solo permite vista previa. / This connection is preview-only.');
         const fresh = deps.layout ? await deps.layout.fresh(site, true) : site;
-        const rel = await deps.core.revert(site.id, await fs(), a.release, clientId, fresh.protectedDirs);
+        const rel = await deps.core.revert(site.id, await fs(), a.release, clientId, fresh.protectedDirs, () => mayPublish(site.id));
         await deps.audit.add(site.id, clientId, 'revert', { to_before: a.release, release: rel.number });
         return ok(`Restaurado a como estaba antes de la versión #${a.release} (nueva versión #${rel.number}). / Restored to before release #${a.release}.`, {
           release: rel.number,

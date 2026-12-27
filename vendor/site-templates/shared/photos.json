@@ -1,0 +1,600 @@
+{
+  "_doc": "Hero photo catalog. Each photo lives in shared/photos/<id>/ as hero.jpg, hero.webp, hero-800.jpg, hero-800.webp (1440x810 and 800x450) and og.jpg (1200x630). Templates list the ids they offer in template.json \"photos\" (first = default). keywords (accent-free, lower case) let the wizard and plain substitution pre-select one from the business description; the client confirms. Never a photo of an identifiable business, a recognisable person or a licence plate.",
+  "photos": [
+    {
+      "id": "plants-table",
+      "kind": "neutral",
+      "keywords": [
+        "oficina",
+        "consultorio",
+        "estudio",
+        "plantas",
+        "vivero",
+        "jardin",
+        "office",
+        "studio",
+        "plants",
+        "garden"
+      ],
+      "alt": {
+        "es": "Plantas en macetas sobre una mesa de madera junto a una ventana",
+        "en": "Potted plants on a wooden table by a window"
+      },
+      "credit": null,
+      "source": "Unsplash, photo 7kF7uh-VZqY by @helloimnik (https://unsplash.com/photos/7kF7uh-VZqY)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "workshop-bench",
+      "kind": "workshop",
+      "keywords": [
+        "taller",
+        "carpinteria",
+        "ebanisteria",
+        "muebles",
+        "madera",
+        "restauracion",
+        "artesania",
+        "reparacion",
+        "workshop",
+        "carpentry",
+        "furniture",
+        "wood",
+        "woodworking",
+        "repair",
+        "restoration"
+      ],
+      "alt": {
+        "es": "Mesa de trabajo con herramientas en un taller iluminado por el sol",
+        "en": "Workbench with tools in a sunlit workshop"
+      },
+      "credit": null,
+      "source": "Unsplash, photo KKY0GrQPqVo by HENG YIN (@maple_yin) (https://unsplash.com/photos/KKY0GrQPqVo)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "workshop-window",
+      "kind": "workshop",
+      "keywords": [
+        "taller",
+        "herramientas",
+        "mecanica",
+        "herreria",
+        "oficio",
+        "workshop",
+        "tools",
+        "mechanic",
+        "trade"
+      ],
+      "alt": {
+        "es": "Herramientas colgadas junto a la ventana de un taller",
+        "en": "Tools hanging by the window of a workshop"
+      },
+      "credit": null,
+      "source": "Unsplash, photo MWti0Vr2A-M by Darin Wicentowich (@darwic65) (https://unsplash.com/photos/MWti0Vr2A-M)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "hands-wood",
+      "kind": "crafts",
+      "keywords": [
+        "artesania",
+        "artesano",
+        "hecho a mano",
+        "manualidades",
+        "carpintero",
+        "oficio",
+        "crafts",
+        "handmade",
+        "artisan",
+        "maker"
+      ],
+      "alt": {
+        "es": "Manos marcando una tabla de madera con un lápiz",
+        "en": "Hands marking a wooden board with a pencil"
+      },
+      "credit": null,
+      "source": "Unsplash, photo GfYA6q5ESLI by @craftkitties (https://unsplash.com/photos/GfYA6q5ESLI)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "desk-lamp",
+      "kind": "office",
+      "keywords": [
+        "abogado",
+        "abogados",
+        "contador",
+        "contabilidad",
+        "consultoria",
+        "asesoria",
+        "notaria",
+        "oficina",
+        "servicios",
+        "lawyer",
+        "accountant",
+        "accounting",
+        "consulting",
+        "office",
+        "services"
+      ],
+      "alt": {
+        "es": "Escritorio de madera con una lámpara junto a una pared blanca",
+        "en": "Wooden desk with a lamp against a white wall"
+      },
+      "credit": null,
+      "source": "Unsplash, photo 3A4XZUopCJA by @lishakov (https://unsplash.com/photos/3A4XZUopCJA)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "shop-lamps",
+      "kind": "shop",
+      "keywords": [
+        "tienda",
+        "boutique",
+        "regalos",
+        "artesanias",
+        "decoracion",
+        "productos",
+        "venta",
+        "shop",
+        "store",
+        "gifts",
+        "decor",
+        "products"
+      ],
+      "alt": {
+        "es": "Interior de una tienda con lámparas de fibra natural y estantes",
+        "en": "Shop interior with woven lamps and shelves"
+      },
+      "credit": null,
+      "source": "Unsplash, photo n83UOvQbbcI by Nguyen Tony (@tannguyen200196) (https://unsplash.com/photos/n83UOvQbbcI)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "wood-texture",
+      "kind": "neutral",
+      "keywords": [],
+      "alt": {
+        "es": "Textura de madera clara",
+        "en": "Light wood grain texture"
+      },
+      "credit": null,
+      "source": "Unsplash, photo IBy4mT_jDd0 by @zoshuacolah (https://unsplash.com/photos/IBy4mT_jDd0)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "kitchen-vegetables",
+      "kind": "food",
+      "keywords": [
+        "cocina",
+        "comida",
+        "catering",
+        "chef",
+        "alimentos",
+        "verduras",
+        "organico",
+        "panaderia",
+        "kitchen",
+        "food",
+        "cooking",
+        "vegetables",
+        "organic",
+        "bakery"
+      ],
+      "alt": {
+        "es": "Verduras frescas sobre una tabla de cortar en una cocina",
+        "en": "Fresh vegetables on a cutting board in a kitchen"
+      },
+      "credit": null,
+      "source": "Unsplash, photo xoWNIXzULMs by THLT LCX (@thlt_lcx) (https://unsplash.com/photos/xoWNIXzULMs)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "coffee-latte",
+      "kind": "cafe",
+      "keywords": [
+        "cafe",
+        "cafeteria",
+        "barista",
+        "reposteria",
+        "desayunos",
+        "coffee",
+        "cafe",
+        "barista",
+        "pastry",
+        "breakfast"
+      ],
+      "alt": {
+        "es": "Taza de café con arte latte sobre una mesa de madera",
+        "en": "Cup of latte with latte art on a wooden table"
+      },
+      "credit": null,
+      "source": "Unsplash, photo 5nYLHK68TLM by nameless 3791 (@unidentifieduser) (https://unsplash.com/photos/5nYLHK68TLM)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "dining-hall",
+      "kind": "restaurant",
+      "keywords": [
+        "restaurante",
+        "comedor",
+        "almuerzos",
+        "bar",
+        "pub",
+        "restaurant",
+        "dining",
+        "lunch",
+        "bar"
+      ],
+      "alt": {
+        "es": "Mesas de madera en un comedor amplio",
+        "en": "Wooden tables in a spacious dining room"
+      },
+      "credit": null,
+      "source": "Unsplash, photo 0BIvjaQwvQQ by @gor918 (https://unsplash.com/photos/0BIvjaQwvQQ)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "coffee-outdoor",
+      "kind": "cafe",
+      "keywords": [
+        "terraza",
+        "cafe",
+        "te",
+        "coffee",
+        "terrace",
+        "tea"
+      ],
+      "alt": {
+        "es": "Taza de café en una mesa al aire libre",
+        "en": "Cup of coffee on an outdoor table"
+      },
+      "credit": null,
+      "source": "Unsplash, photo UvWlksgZGPE by karl chor (@karlchor) (https://unsplash.com/photos/UvWlksgZGPE)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "plated-dish",
+      "kind": "restaurant",
+      "keywords": [
+        "gourmet",
+        "chef",
+        "cocina",
+        "platos",
+        "degustacion",
+        "gourmet",
+        "chef",
+        "cuisine",
+        "tasting",
+        "fine dining"
+      ],
+      "alt": {
+        "es": "Plato servido sobre una mesa de madera",
+        "en": "Plated dish on a wooden table"
+      },
+      "credit": null,
+      "source": "Unsplash, photo aCOyfq9PHVw by Maria Klichik (@switchinglanes) (https://unsplash.com/photos/aCOyfq9PHVw)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "meeting-city",
+      "kind": "office",
+      "keywords": [
+        "abogado",
+        "abogados",
+        "bufete",
+        "consultoria",
+        "asesoria",
+        "contador",
+        "contabilidad",
+        "empresa",
+        "lawyer",
+        "law",
+        "consulting",
+        "accountant",
+        "business"
+      ],
+      "alt": {
+        "es": "Mesa de reuniones junto a ventanales con vista a la ciudad",
+        "en": "Meeting table by large windows with a city view"
+      },
+      "credit": null,
+      "source": "Unsplash, photo _-KLkj7on_c by @danedeaner (https://unsplash.com/photos/_-KLkj7on_c)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "meeting-glass",
+      "kind": "office",
+      "keywords": [
+        "oficina",
+        "corporativo",
+        "reuniones",
+        "capacitacion",
+        "office",
+        "corporate",
+        "meetings",
+        "training"
+      ],
+      "alt": {
+        "es": "Sala de reuniones con paredes de vidrio",
+        "en": "Glass-walled meeting room"
+      },
+      "credit": null,
+      "source": "Unsplash, photo GWe0dlVD9e0 by @bchild311 (https://unsplash.com/photos/GWe0dlVD9e0)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "treatment-room",
+      "kind": "health",
+      "keywords": [
+        "terapia",
+        "fisioterapia",
+        "masajes",
+        "spa",
+        "consultorio",
+        "psicologia",
+        "therapy",
+        "physiotherapy",
+        "massage",
+        "spa",
+        "clinic",
+        "psychology"
+      ],
+      "alt": {
+        "es": "Sala de consulta con camilla y luz cálida",
+        "en": "Treatment room with a table and warm light"
+      },
+      "credit": null,
+      "source": "Unsplash, photo -i6kaig732w by Marios Gkortsilas (@mr_mgk) (https://unsplash.com/photos/-i6kaig732w)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "dental-office",
+      "kind": "health",
+      "keywords": [
+        "dentista",
+        "odontologia",
+        "dental",
+        "clinica",
+        "medico",
+        "dentist",
+        "dental",
+        "clinic",
+        "medical"
+      ],
+      "alt": {
+        "es": "Consultorio dental luminoso",
+        "en": "Bright dental office"
+      },
+      "credit": null,
+      "source": "Unsplash, photo Fdku_oMrDvk by Kari Bjorn Photography (@karibjorn) (https://unsplash.com/photos/Fdku_oMrDvk)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "lobby-plants",
+      "kind": "office",
+      "keywords": [
+        "coworking",
+        "arquitectura",
+        "diseno",
+        "agencia",
+        "coworking",
+        "architecture",
+        "design",
+        "agency"
+      ],
+      "alt": {
+        "es": "Recepción con plantas grandes y sillas",
+        "en": "Lobby with large plants and chairs"
+      },
+      "credit": null,
+      "source": "Unsplash, photo m0B-uK0GNAM by @hdbernd (https://unsplash.com/photos/m0B-uK0GNAM)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "clay-pots",
+      "kind": "crafts",
+      "keywords": [
+        "ceramica",
+        "barro",
+        "artesania",
+        "alfareria",
+        "ceramics",
+        "pottery",
+        "clay",
+        "handmade"
+      ],
+      "alt": {
+        "es": "Vasijas de barro en una ventana",
+        "en": "Clay pots on a window sill"
+      },
+      "credit": null,
+      "source": "Unsplash, photo _YGE01gq7Aw by @yasinonus (https://unsplash.com/photos/_YGE01gq7Aw)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "handmade-soaps",
+      "kind": "shop",
+      "keywords": [
+        "jabones",
+        "cosmetica",
+        "natural",
+        "cuidado",
+        "belleza",
+        "soap",
+        "cosmetics",
+        "natural",
+        "skincare",
+        "beauty"
+      ],
+      "alt": {
+        "es": "Jabones artesanales en un mostrador de madera",
+        "en": "Handmade soaps on a wooden counter"
+      },
+      "credit": null,
+      "source": "Unsplash, photo ts3gC_gv47A by T (@tanyabarrow) (https://unsplash.com/photos/ts3gC_gv47A)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "beeswax-candles",
+      "kind": "shop",
+      "keywords": [
+        "velas",
+        "cera",
+        "decoracion",
+        "regalos",
+        "candles",
+        "wax",
+        "decor",
+        "gifts"
+      ],
+      "alt": {
+        "es": "Velas de cera de abeja en recipientes de metal",
+        "en": "Beeswax candles in metal containers"
+      },
+      "credit": null,
+      "source": "Unsplash, photo vVizq_1y5Jo by Alicia Christin Gerald (@allysphotos) (https://unsplash.com/photos/vVizq_1y5Jo)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "market-jars",
+      "kind": "food",
+      "keywords": [
+        "mermeladas",
+        "conservas",
+        "miel",
+        "feria",
+        "productor",
+        "organico",
+        "jam",
+        "preserves",
+        "honey",
+        "market",
+        "producer",
+        "organic"
+      ],
+      "alt": {
+        "es": "Frascos de conservas en una mesa de feria",
+        "en": "Jars of preserves on a market table"
+      },
+      "credit": null,
+      "source": "Unsplash, photo K1uLEiqTQEA by @jasonblackeye (https://unsplash.com/photos/K1uLEiqTQEA)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "beach-tropical",
+      "kind": "beach",
+      "keywords": [
+        "playa",
+        "mar",
+        "costa",
+        "surf",
+        "snorkel",
+        "beach",
+        "sea",
+        "coast",
+        "surf",
+        "snorkel"
+      ],
+      "alt": {
+        "es": "Playa tropical con agua turquesa y vegetación",
+        "en": "Tropical beach with turquoise water and greenery"
+      },
+      "credit": null,
+      "source": "Unsplash, photo cEu41JV3uW8 by Katie Mont (@katiemont) (https://unsplash.com/photos/cEu41JV3uW8)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "cabin-trees",
+      "kind": "lodging",
+      "keywords": [
+        "cabinas",
+        "cabana",
+        "cabin",
+        "montana",
+        "bosque",
+        "hospedaje",
+        "cabins",
+        "mountain",
+        "forest",
+        "lodge"
+      ],
+      "alt": {
+        "es": "Cabaña de madera entre los árboles",
+        "en": "Wooden cabin among the trees"
+      },
+      "credit": null,
+      "source": "Unsplash, photo tb4Pzp0I2JA by Peter (@walczewski) (https://unsplash.com/photos/tb4Pzp0I2JA)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "beach-sunrise",
+      "kind": "beach",
+      "keywords": [
+        "amanecer",
+        "atardecer",
+        "playa",
+        "yoga",
+        "retiro",
+        "sunrise",
+        "sunset",
+        "beach",
+        "yoga",
+        "retreat"
+      ],
+      "alt": {
+        "es": "Playa al amanecer con árboles junto al mar",
+        "en": "Beach at sunrise with trees by the sea"
+      },
+      "credit": null,
+      "source": "Unsplash, photo 6rsiaZ-xF1s by Nathan Farrish (@nfarrish) (https://unsplash.com/photos/6rsiaZ-xF1s)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "tropical-leaves",
+      "kind": "nature",
+      "keywords": [
+        "naturaleza",
+        "jardin",
+        "plantas",
+        "ecoturismo",
+        "selva",
+        "nature",
+        "garden",
+        "plants",
+        "ecotourism",
+        "jungle",
+        "rainforest"
+      ],
+      "alt": {
+        "es": "Hojas tropicales de distintos verdes",
+        "en": "Tropical leaves in many shades of green"
+      },
+      "credit": null,
+      "source": "Unsplash, photo qLW70Aoo8BE by Chris Abney (@chrisabney) (https://unsplash.com/photos/qLW70Aoo8BE)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    },
+    {
+      "id": "garden-waterfall",
+      "kind": "nature",
+      "keywords": [
+        "catarata",
+        "cascada",
+        "rio",
+        "tour",
+        "aventura",
+        "waterfall",
+        "river",
+        "tour",
+        "adventure"
+      ],
+      "alt": {
+        "es": "Pequeña catarata en un jardín tropical",
+        "en": "Small waterfall in a tropical garden"
+      },
+      "credit": null,
+      "source": "Unsplash, photo VDPFEyIrAn0 by @kyleclevelandphoto (https://unsplash.com/photos/VDPFEyIrAn0)",
+      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
+    }
+  ]
+}

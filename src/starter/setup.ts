@@ -79,6 +79,7 @@ export function budgetAlert(support?: Pick<SupportLog, 'record'>): BudgetAlert {
 
 export async function createStarter(d: { cfg: Config; pool: Pool; core: DeployCore; support?: SupportLog; audit?: StarterDeps['audit'] }): Promise<{ renderer: Renderer; service: StarterSiteService; deps: StarterDeps; helpers: StarterHelpers }> {
   const renderer = await loadRenderer(d.cfg.STARTER_TEMPLATES_DIR || DEFAULT_TEMPLATES_DIR);
+  renderer.available(); // a bundle that can't even list its templates fails here, where only starter sites are turned off
   const ledger = new PgDraftLedger(d.pool);
   const provider = makeProvider(d.cfg);
   const drafter = new StarterDrafter({ renderer, ledger, provider, settings: draftSettings(d.cfg), alert: budgetAlert(d.support) });

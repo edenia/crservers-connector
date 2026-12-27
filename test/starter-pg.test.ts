@@ -189,6 +189,21 @@ describe('starter_sites (Postgres)', () => {
     expect(await lock(400, async () => 3)).toBe(3);
   });
 
+  it('a dropped lock connection is noticed and does not stop the process', async () => {
+    const lock = pgServiceLock(DB, pool);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const after = await lock(450, async (held) => {
+      expect(held()).toBe(true);
+      await pool.query(`SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND classid = 727005 AND objid = 450`);
+      await vi.waitFor(() => expect(held()).toBe(false), 4000);
+      return held();
+    });
+    expect(after).toBe(false);
+    expect(err.mock.calls.some(([l]) => String(l).includes('starter_lock_lost'))).toBe(true);
+    err.mockRestore();
+    expect(await lock(450, async () => 1)).toBe(1);
+  });
+
   it('caps concurrent starter publishes', async () => {
     const lock = pgServiceLock(DB, pool, 2);
     const gates: (() => void)[] = [];

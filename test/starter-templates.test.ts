@@ -33,10 +33,10 @@ beforeAll(async () => {
   r = await loadRenderer();
 });
 
-describe('bundled templates (v0.1.5)', () => {
+describe('bundled templates (v0.1.6)', () => {
   it('bundles all five templates', () => {
     expect(r.available().sort()).toEqual(['general', 'restaurante', 'servicios', 'tienda', 'turismo']);
-    expect(r.pinned).toMatch(/^v0\.1\.5 \(b2ad75c/);
+    expect(r.pinned).toMatch(/^v0\.1\.6 \(2b9e382/);
   });
 
   it.each(fixtures)('%s: builds draft requests, publishes over the placeholder, re-publishes while unchanged', async (file) => {
@@ -70,6 +70,9 @@ describe('bundled templates (v0.1.5)', () => {
     // Only the chosen photo is published, not the whole set.
     expect([...fs.files.keys()].filter((p) => /^images\/hero\.jpg$/.test(p))).toHaveLength(1);
     expect([...fs.files.keys()].filter((p) => p.startsWith('images/')).length).toBeLessThanOrEqual(8);
+    // The phone-size cover goes along wherever the page uses it, and nothing points to a missing image.
+    for (const m of fs.text('index.html')!.replace(/<!--[\s\S]*?-->/g, '').matchAll(/\/(images\/[\w.-]+\.(?:webp|jpg|png))/g)) expect([...fs.files.keys()]).toContain(m[1]);
+    expect(fs.files.has('images/hero-phone.webp')).toBe(facts.template !== 'servicios');
     expect((await svc.classify(site, fs)).kind).toBe('starter_unchanged');
     const again = await svc.publish({ site, fs, facts });
     expect(again.mode).toBe('update');

@@ -69,9 +69,11 @@
     {
       "id": "meta.title",
       "type": "heading",
-      "max": 60,
+      "max": 70,
       "facts": [
         "business.name",
+        "business.description",
+        "items",
         "location.area"
       ],
       "fallback": "{business.name}"

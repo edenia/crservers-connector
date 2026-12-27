@@ -94,7 +94,10 @@ p { margin: 0 0 1rem; text-wrap: pretty; }
    Sections
    ============================================================ */
 .section { padding-block: calc(4.5rem * var(--space)); }
-.section:nth-of-type(even) { background: var(--surface-alt); }
+/* Every other visible section; hidden ones don't count, so the bands keep alternating. A cover without a photo
+   behind it already has the shaded colour, so there the bands start with the second section. */
+:where(.hero--full) ~ .section:nth-child(odd of :where(.section:not([hidden]))),
+:where(.hero--split, .hero--plain) ~ .section:nth-child(even of :where(.section:not([hidden]))) { background: var(--surface-alt); }
 .section__head { max-width: 46rem; margin-bottom: calc(2rem * var(--space)); }
 .eyebrow { display: inline-block; color: var(--brand); font-weight: 700; font-size: 0.85rem; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 0.5rem; }
 .eyebrow::before { content: ""; display: inline-block; width: 1.5rem; height: 3px; background: var(--accent); vertical-align: middle; margin-right: 0.5rem; border-radius: 2px; }

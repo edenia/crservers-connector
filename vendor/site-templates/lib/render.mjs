@@ -95,6 +95,20 @@ function interpolate(pattern, facts) {
   return missing ? null : out;
 }
 
+/**
+ * The page title without an AI text: the business name and the start of the description, so it says what the
+ * business does. Only the name when there is no description, when the name leaves too little room for it (a cut
+ * name is worse), or in the second language (the description is written in the first).
+ */
+function titleFallback(facts, lang, max) {
+  const name = facts.business.name.replace(/\s+/g, ' ').trim();
+  const about = (facts.business.description ?? '').replace(/\s+/g, ' ').trim();
+  if (!about || lang !== facts.languages[0]) return name;
+  // The whole name, not the start of a longer word ("Sol" in "Soluciones").
+  if (about.toLowerCase().startsWith(name.toLowerCase()) && !/^[\p{L}\p{N}]/u.test(about.slice(name.length))) return about;
+  return max - [...name].length - 2 < 15 ? name : `${name}: ${about}`;
+}
+
 /** Plain substitution: each slot's fallback, filled from facts. Used when there is no AI draft. */
 export function fallbackSlots(tpl, facts, lang) {
   const out = {};
@@ -102,7 +116,7 @@ export function fallbackSlots(tpl, facts, lang) {
     if (!slot.fallback) continue;
     const pattern = slot.fallback.startsWith('t:') ? tpl.strings[lang][slot.fallback.slice(2)] : slot.fallback;
     if (typeof pattern !== 'string') continue;
-    const v = interpolate(pattern, facts);
+    const v = slot.id === 'meta.title' ? titleFallback(facts, lang, slot.max) : interpolate(pattern, facts);
     if (v !== null && v.trim()) out[slot.id] = clip(v.trim(), slot.max);
   }
   return out;
@@ -314,7 +328,8 @@ export function renderPage(tpl, facts, lang, slots, ctx) {
 
   const hidden = new Set(tpl.manifest.sections.filter((s) => !sectionShown(s, facts)).map((s) => s.id));
   const photo = chosenPhoto(tpl, facts);
-  const extra = { photo_credit: Boolean(photo.credit?.[lang]), has_nav: facts.languages.length > 1 || tpl.manifest.sections.some((sec) => sec.nav && !hidden.has(sec.id)) };
+  // hero_phone: the page has the tall phone cover (full-photo heroes), so the preload must match it.
+  const extra = { hero_phone: tpl.page.includes('/images/hero-phone.webp'), photo_credit: Boolean(photo.credit?.[lang]), has_nav: facts.languages.length > 1 || tpl.manifest.sections.some((sec) => sec.nav && !hidden.has(sec.id)) };
 
   // Innermost blocks first, so blocks may nest.
   const IF = /<!--crs:if (!?[a-z_.]+)-->((?:(?!<!--crs:if )[\s\S])*?)<!--crs:fi-->/g;
@@ -435,7 +450,10 @@ export function renderSite(name, facts, given = {}, { year = new Date().getFullY
     for (const p of walk(src)) files.set(`assets/${relative(src, p)}`, readFileSync(p));
   }
   const photoDir = join(root, 'shared', 'photos', chosenPhoto(tpl, facts).id);
-  for (const p of walk(photoDir)) files.set(`images/${relative(photoDir, p)}`, readFileSync(p));
+  for (const p of walk(photoDir)) {
+    if (p.endsWith('hero-phone.webp') && !tpl.page.includes('/images/hero-phone.webp')) continue; // not used by this layout
+    files.set(`images/${relative(photoDir, p)}`, readFileSync(p));
+  }
   for (const p of walk(join(tpl.dir, 'images'))) files.set(`images/${relative(join(tpl.dir, 'images'), p)}`, readFileSync(p));
   return files;
 }

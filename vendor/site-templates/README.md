@@ -29,7 +29,7 @@ scripts/preview.mjs        npm run preview: renders fixtures to dist/ and serves
 ### Template manifest (`template.json`)
 
 - `sections[]`: `id`, and when it shows: `needs` (all of these facts), `needs_any` (one of them), `always_hidden`. `nav: true` puts it in the header menu. `layouts` lists the CSS classes that switch its look.
-- `slots[]`: the only text the AI draft writes. `id` (`<section>.<name>`), `type` (`heading`, `sentence`, `paragraph`), `max` characters, `facts` it may use, and `fallback` for plain substitution (`{fact.path}` pattern, or `t:<string key>`).
+- `slots[]`: the only text the AI draft writes. `id` (`<section>.<name>`), `type` (`heading`, `sentence`, `paragraph`), `max` characters, `facts` it may use, and `fallback` for plain substitution (`{fact.path}` pattern, or `t:<string key>`). `meta.title` is what Google shows as the link: what the business does and where first, then ` · ` and the business name (not `|`, which the connector removes from AI text). The AI is asked for 60 characters, about what Google shows; `max` is 70 so that a title a little over is kept. Without an AI text it is the name and the start of the description; only the name when there is no description, when the name is so long that little room is left, or in the second language.
 
 The AI draft is asked only for slots of shown sections, as JSON `{ "<slot id>": "plain text" }` per language. It may also return `photo` (one of the template's photo ids) when the facts carry none. With two languages it may also return `items: [{name, text}]` per language, in the same order as the facts (prices always come from the facts). The renderer escapes everything and clips to `max`; the connector's validator rejects invented numbers, emails, phones, URLs and names before that.
 
@@ -57,6 +57,7 @@ Hero photos live in a shared catalog, `shared/photos.json` (id, kind, keywords, 
 
 - **The client picks the photo** in the wizard (`facts.photo`), or uploads their own later with the assistant.
 - **Pre-selection:** `suggestPhoto(template, facts)` matches the photo keywords against the business name and description; the AI draft may return `photo` (an id the template offers). Either way the client confirms. The photo changes no text.
+- **Phone cover:** `hero-phone.webp`, a tall crop (3:5, 768 × 1280 at best and at least 1080 high, under 200 KB, exported without a colour profile) that keeps the subject in view, cut from the original photo, never from `hero.jpg` (only 810 px high). Used on upright phones by the `hero--full` pages.
 - Only the chosen photo is copied into the site's `images/`.
 - Sources: Unsplash (free licence, commercial use, no credit required; we still record photographer and link) and our own photo archive only where reuse on client sites is confirmed.
 

@@ -1,4 +1,3 @@
-import pg from 'pg';
 import { PgClientsStore } from './auth/clients.js';
 import { ClientAreaClient } from './auth/clientarea.js';
 import { LayoutSync } from './auth/layout.js';
@@ -6,6 +5,7 @@ import { ConnectorOAuthProvider } from './auth/provider.js';
 import { loadConfig } from './config.js';
 import { fromB64url } from './crypto.js';
 import { migrate } from './db/migrate.js';
+import { createPool } from './db/pool.js';
 import { scheduleCleanup } from './db/cleanup.js';
 import { SupportLog } from './db/support.js';
 import { DeployCore } from './deploy/core.js';
@@ -21,9 +21,7 @@ import { createStarter, draftsOffReason, helpersOffReason } from './starter/setu
 import { PgStarterStore } from './starter/site.js';
 
 const cfg = loadConfig();
-const pool = new pg.Pool({ connectionString: cfg.DATABASE_URL, max: 10 });
-// An idle connection the database drops is replaced on the next query; without a listener it would stop the process.
-pool.on('error', (e) => console.error(JSON.stringify({ t: new Date().toISOString(), event: 'db_connection_lost', error: e.message.slice(0, 160) })));
+const pool = createPool({ connectionString: cfg.DATABASE_URL, max: 10 });
 const applied = await migrate(pool);
 if (applied.length) console.log(`migrations applied: ${applied.join(', ')}`);
 const stopCleanup = scheduleCleanup(pool);

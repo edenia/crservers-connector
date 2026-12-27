@@ -160,7 +160,7 @@ describe('overwrite guard and bookkeeping', () => {
   it.each([
     ['suspended', 'site_frozen', async () => void vi.spyOn(store, 'siteActive').mockResolvedValue(false)],
     ['terminated', 'site_frozen', async () => store.forgetService(site.serviceId)],
-  ])('a service %s while the files upload: nothing goes live', async (_what, code, event) => {
+  ])('a service %s while the files upload: nothing goes live', async (what, code, event) => {
     const before = new Map([...fs.files].map(([p, f]) => [p, f.data.toString('base64')]));
     const write = fs.write.bind(fs);
     let sent = false;
@@ -169,8 +169,11 @@ describe('overwrite guard and bookkeeping', () => {
       sent = true;
       return write(p, d);
     });
+    const forget = vi.spyOn(store, 'forgetService');
     await expect(svc.publish({ site, fs, facts: facts() })).rejects.toMatchObject({ code });
     expect(sent).toBe(true);
+    // Once for the event, once more for what the draft may have stored after it.
+    expect(forget).toHaveBeenCalledTimes(what === 'terminated' ? 2 : 0);
     expect(new Map([...fs.files].map(([p, f]) => [p, f.data.toString('base64')]))).toEqual(before);
     expect(await core.listReleases(site.id)).toEqual([]);
     expect(store.rows.size).toBe(0);

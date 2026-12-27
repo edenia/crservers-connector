@@ -173,7 +173,7 @@ export function pgServiceLock(connectionString: string, pool?: Pool, max = MAX_C
   const lock = async <T>(serviceId: number, fn: (held: () => boolean) => Promise<T>): Promise<T> => {
     if (running >= max) throw new StarterError('busy', 'Too many starter sites are being published right now; try again in a minute');
     running++;
-    const c = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000 });
+    const c = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000, keepAlive: true });
     let held = true;
     // Without a listener, a dropped connection would stop the whole process. It also releases the lock.
     c.on('error', (e: Error) => {

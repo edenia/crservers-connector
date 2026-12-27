@@ -404,11 +404,17 @@ export class StarterSiteService {
 
   /** Right before the first change to the live site: the texts and uploads take a while, and the service may be gone or paused by now. */
   private async checkMayGoLive(site: Site, startedAt: Date, held: () => boolean): Promise<void> {
-    if (await this.d.store.forgottenSince(site.serviceId, startedAt)) {
-      await this.d.store.forgetService(site.serviceId); // as in publish: what the draft stored after the forget goes too
-      throw new NotAllowed('paused', 'The service was terminated or changed owner while the starter site was prepared');
+    try {
+      if (await this.d.store.forgottenSince(site.serviceId, startedAt)) {
+        await this.d.store.forgetService(site.serviceId); // as in publish: what the draft stored after the forget goes too
+        throw new NotAllowed('paused', 'The service was terminated or changed owner while the starter site was prepared');
+      }
+      if (!(await this.d.store.siteActive(site.id))) throw new NotAllowed('paused', 'Publishing was paused for this service while the starter site was prepared');
+    } catch (e) {
+      if (e instanceof NotAllowed) throw e;
+      bookkeepingFailed('starter_publish_check_failed', site.serviceId, e as Error); // the database's own message stays in the log
+      throw new NotAllowed('publish_failed', 'Could not confirm that the site is still active; nothing on the live site changed');
     }
-    if (!(await this.d.store.siteActive(site.id))) throw new NotAllowed('paused', 'Publishing was paused for this service while the starter site was prepared');
     if (!held()) throw new NotAllowed('publish_failed', 'The connection that keeps other starter publishes out was lost; nothing on the live site changed');
   }
 

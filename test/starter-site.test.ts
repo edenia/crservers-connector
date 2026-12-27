@@ -176,6 +176,17 @@ describe('overwrite guard and bookkeeping', () => {
     expect(store.rows.size).toBe(0);
   });
 
+  it('the last check cannot reach the database: nothing goes live, and its error text stays in the log', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(store, 'siteActive').mockResolvedValueOnce(true).mockRejectedValue(new Error('connect ECONNREFUSED db.internal'));
+    const e = await svc.publish({ site, fs, facts: facts() }).catch((x: StarterError) => x);
+    expect(e).toMatchObject({ code: 'publish_failed', detail: expect.stringContaining('Could not confirm') });
+    expect((e as StarterError).detail).not.toContain('db.internal');
+    expect(err.mock.calls.some(([l]) => String(l).includes('db.internal'))).toBe(true);
+    expect(await core.listReleases(site.id)).toEqual([]);
+    err.mockRestore();
+  });
+
   it('the lock was lost meanwhile: nothing goes live', async () => {
     const lost = Object.assign(<T>(_id: number, fn: (held: () => boolean) => Promise<T>) => fn(() => false), { isHeld: async () => false });
     const s2 = new StarterSiteService({ renderer: r, core, drafter: new StarterDrafter({ renderer: r, ledger, provider: null, settings: { enabled: false, maxOutputTokens: 1, maxUsdPerDraft: 1, monthlyUsd: 1, timeoutMs: 1, priceInPerMTok: 1, priceOutPerMTok: 1 } }), ledger, store, lock: lost });

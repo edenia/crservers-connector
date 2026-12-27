@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { StarterDrafter, worstCaseUsd, type DraftSettings } from '../src/starter/draft.js';
 import { stripMarkup } from '../src/starter/sanitize.js';
-import { buildRequest, shownSlots, type DraftRequest } from '../src/starter/prompt.js';
+import { buildRequest, titleHint, shownSlots, type DraftRequest } from '../src/starter/prompt.js';
 import { AnthropicDraftProvider, OpenAIDraftProvider, ProviderError, type DraftCall, type DraftProvider } from '../src/starter/providers.js';
 import { loadRenderer, type Facts, type Renderer } from '../src/starter/templates.js';
 
@@ -106,11 +106,20 @@ describe('the request', () => {
       const req = buildRequest(r, tpl, facts, 'es', shownSlots(r, tpl, facts));
       const props = (req.schema as { properties: Record<string, { description: string }> }).properties;
       expect(props.meta__title!.description).toMatch(/search results: start with what the business does/);
-      expect(props.meta__title!.description).toContain('Always include the business name');
+      expect(props.meta__title!.description).toContain('Always keep the business name');
       expect(props.meta__description!.description).not.toContain('search results');
     }
     // The separator we ask for survives the clean-up of the AI text ("|" would not).
     expect(stripMarkup('Restauración de muebles · Taller Los Robles')).toBe('Restauración de muebles · Taller Los Robles');
+  });
+
+  it('decides in code whether the area fits in the title', () => {
+    const f = (name: string, area?: string) => ({ business: { name }, ...(area ? { location: { area } } : {}) }) as unknown as Facts;
+    expect(titleHint(f('Barro Vivo', 'Heredia'), 60)).toContain('its area (location.area)');
+    expect(titleHint(f('Barro Vivo'), 60)).not.toContain('area');
+    expect(titleHint(f('N'.repeat(40), 'Puerto Viejo de Talamanca'), 60)).toContain('Leave the area out');
+    expect(titleHint(f('N'.repeat(50), 'Heredia'), 60)).toContain('Leave the area out');
+    expect(titleHint(f('N'.repeat(51), 'Heredia'), 60)).toContain('business name only');
   });
 
   it('builds strict schemas with keys free of dots', () => {
@@ -152,6 +161,18 @@ describe('hostile or invented output', () => {
     expect(html).not.toContain('evil.example');
     expect(html).not.toMatch(/<script>alert/);
     expect(html).not.toContain('30 años');
+  });
+
+  it('drops a page title over the limit, so the business name at its end is never cut', async () => {
+    const run = async (title: string) => {
+      const p = new FakeProvider((req) => ({ json: Object.fromEntries([...req.keys].map(([k, spec]) => [k, spec.id === 'meta.title' ? title : 'Muebles'])), inputTokens: 10, outputTokens: 10 }));
+      const res = await drafter(p).d.draft({ serviceId: 4, staff: false, tpl: r.loadTemplate('general'), facts: { ...structuredClone(fullFacts), languages: ['es'] } });
+      return res.given.es!['meta.title'];
+    };
+    const fits = 'Restauración de muebles en Santa Ana · Taller Los Robles';
+    expect(await run(fits)).toBe(fits);
+    const max = r.loadTemplate('general').manifest.slots.find((x) => x.id === 'meta.title')!.max;
+    expect(await run(`${'Muebles '.repeat(12).slice(0, max)} · Taller Los Robles`)).toBeUndefined();
   });
 
   it('ignores output keys outside the schema and non-string values', async () => {

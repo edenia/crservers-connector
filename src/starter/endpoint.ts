@@ -167,8 +167,8 @@ let ftpInUse = 0;
 
 /**
  * Opens the site's FTP connection for one starter call and always closes it, errors included. A shared hosting
- * server allows a fixed number of FTP sessions for all its sites (30 on iwx41): a connection left open idles there
- * for minutes and, in a burst, keeps every other client out (incident 2026-12-23). At most MAX_STARTER_FTP at once.
+ * server allows a fixed number of FTP sessions for all its sites: a connection left open idles there
+ * for minutes and, in a burst, keeps every other client out. At most MAX_STARTER_FTP at once.
  */
 export async function withSiteFs<T>(d: Pick<StarterEndpointDeps, 'openFs'>, siteId: string, fn: (fs: SiteFs) => Promise<T>): Promise<T> {
   if (ftpInUse >= MAX_STARTER_FTP) throw new StarterError('busy', 'Too many starter-site calls are reaching hosting servers right now; try again in a minute');

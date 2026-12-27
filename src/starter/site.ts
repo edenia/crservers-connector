@@ -1,5 +1,5 @@
 import pg, { type Pool } from 'pg';
-import { DeployError, sha256, type DeployCore } from '../deploy/core.js';
+import { DeployError, NotAllowed, sha256, type DeployCore } from '../deploy/core.js';
 import { SITE_GUIDE, SITE_GUIDE_MAX_BYTES } from '../deploy/paths.js';
 import type { SiteEntry, SiteFs } from '../deploy/sitefs.js';
 import { isSkeletonPath, matchesSkeleton } from '../deploy/skeleton.js';
@@ -154,8 +154,8 @@ export class MemoryStarterStore implements StarterStore {
   }
 }
 
-/** One starter publish per service at a time. */
-export type ServiceLock = (<T>(serviceId: number, fn: () => Promise<T>) => Promise<T>) & {
+/** One starter publish per service at a time. `held`: whether the lock is still ours (its connection can drop meanwhile). */
+export type ServiceLock = (<T>(serviceId: number, fn: (held: () => boolean) => Promise<T>) => Promise<T>) & {
   /** Whether a starter publish holds the service's lock right now (a quick probe). */
   isHeld(serviceId: number): Promise<boolean>;
 };
@@ -170,15 +170,21 @@ export const MAX_CONCURRENT_STARTER = 3;
  */
 export function pgServiceLock(connectionString: string, pool?: Pool, max = MAX_CONCURRENT_STARTER): ServiceLock {
   let running = 0;
-  const lock = async <T>(serviceId: number, fn: () => Promise<T>): Promise<T> => {
+  const lock = async <T>(serviceId: number, fn: (held: () => boolean) => Promise<T>): Promise<T> => {
     if (running >= max) throw new StarterError('busy', 'Too many starter sites are being published right now; try again in a minute');
     running++;
     const c = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000 });
+    let held = true;
+    // Without a listener, a dropped connection would stop the whole process. It also releases the lock.
+    c.on('error', (e: Error) => {
+      held = false;
+      bookkeepingFailed('starter_lock_lost', serviceId, e);
+    });
     try {
       await c.connect();
       const got = (await c.query('SELECT pg_try_advisory_lock(727005, $1) AS ok', [serviceId])).rows[0].ok;
       if (!got) throw new StarterError('busy', 'Another starter publish for this service is running');
-      return await fn(); // closing the connection below releases the lock
+      return await fn(() => held); // closing the connection below releases the lock
     } finally {
       running--;
       await c.end().catch(() => undefined);
@@ -201,11 +207,11 @@ export function pgServiceLock(connectionString: string, pool?: Pool, max = MAX_C
 
 export function memoryServiceLock(): ServiceLock {
   const held = new Set<number>();
-  const lock = async <T>(serviceId: number, fn: () => Promise<T>): Promise<T> => {
+  const lock = async <T>(serviceId: number, fn: (held: () => boolean) => Promise<T>): Promise<T> => {
     if (held.has(serviceId)) throw new StarterError('busy', 'Another starter publish for this service is running');
     held.add(serviceId);
     try {
-      return await fn();
+      return await fn(() => true);
     } finally {
       held.delete(serviceId);
     }
@@ -276,7 +282,7 @@ export class StarterSiteService {
     const { site, fs } = input;
     let facts = input.facts;
     if (site.status !== 'active') throw new StarterError('site_frozen', 'Publishing is paused for this service');
-    return this.d.lock(site.serviceId, async () => {
+    return this.d.lock(site.serviceId, async (held) => {
       // Any check that started before this publish took the lock must not keep its answer, even if this publish
       // fails half-way (it is bumped again once the new release is live).
       this.bump(site.serviceId);
@@ -357,7 +363,7 @@ export class StarterSiteService {
         }
         const pv = await this.d.core.preview(draft.id, site.id, fs);
         if (pv.conflicts.length) throw new StarterError('publish_failed', 'The site changed while publishing; try again');
-        const release = await this.d.core.publish(draft.id, site.id, fs, STARTER_RELEASE_BY, undefined, site.protectedDirs);
+        const release = await this.d.core.publish(draft.id, site.id, fs, STARTER_RELEASE_BY, undefined, site.protectedDirs, () => this.checkMayGoLive(site, startedAt, held));
         this.bump(site.serviceId);
         // What the listing shows for the files just written, so a later `check` can compare listings only.
         const listing = await liveEntries(fs, site.protectedDirs)
@@ -389,10 +395,21 @@ export class StarterSiteService {
       } catch (e) {
         await this.d.core.discardDraft(draft.id, site.id).catch(() => undefined);
         if (e instanceof StarterError) throw e;
+        if (e instanceof NotAllowed) throw new StarterError(e.code === 'paused' ? 'site_frozen' : 'publish_failed', e.message);
         if (e instanceof DeployError) throw new StarterError('publish_failed', e.message.slice(0, 300));
         throw e;
       }
     });
+  }
+
+  /** Right before the first change to the live site: the texts and uploads take a while, and the service may be gone or paused by now. */
+  private async checkMayGoLive(site: Site, startedAt: Date, held: () => boolean): Promise<void> {
+    if (await this.d.store.forgottenSince(site.serviceId, startedAt)) {
+      await this.d.store.forgetService(site.serviceId); // as in publish: what the draft stored after the forget goes too
+      throw new NotAllowed('paused', 'The service was terminated or changed owner while the starter site was prepared');
+    }
+    if (!(await this.d.store.siteActive(site.id))) throw new NotAllowed('paused', 'Publishing was paused for this service while the starter site was prepared');
+    if (!held()) throw new NotAllowed('publish_failed', 'The connection that keeps other starter publishes out was lost; nothing on the live site changed');
   }
 
   /**

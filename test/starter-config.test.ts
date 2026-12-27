@@ -1,3 +1,6 @@
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.js';
 
@@ -16,6 +19,19 @@ describe('starter settings', () => {
     const full = loadConfig({ ...BASE, STARTER_AI_KEY: 'k', STARTER_AI_MODEL: 'm', STARTER_AI_PRICE_INPUT_PER_MTOK: '2', STARTER_AI_PRICE_OUTPUT_PER_MTOK: '10', STARTER_AI_MAX_USD_PER_DRAFT: '0.5', STARTER_AI_MONTHLY_USD: '10' });
     expect(draftsOffReason(full)).toBeNull();
     expect(draftsOffReason({ ...full, STARTER_AI_DRAFTS: 'off' })).toBe('switched off');
+  });
+
+  it('a bundle that loads but cannot list its templates fails in createStarter, where index.ts catches it', async () => {
+    const { createStarter } = await import('../src/starter/setup.js');
+    const dir = mkdtempSync(join(tmpdir(), 'starter-bundle-'));
+    try {
+      cpSync(new URL('../vendor/site-templates', import.meta.url), dir, { recursive: true });
+      writeFileSync(join(dir, 'lib', 'facts.mjs'), 'export const validateFacts = (x) => x;\nexport const fact = () => "";\n');
+      const cfg = loadConfig({ ...BASE, STARTER_TEMPLATES_DIR: dir });
+      await expect(createStarter({ cfg, pool: {} as never, core: {} as never })).rejects.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('chat helpers need the draft settings plus their own per-service cap, and have their own switch', async () => {

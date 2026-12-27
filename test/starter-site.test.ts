@@ -157,6 +157,32 @@ describe('overwrite guard and bookkeeping', () => {
     expect(store.rows.size).toBe(0);
   });
 
+  it.each([
+    ['suspended', 'site_frozen', async () => void vi.spyOn(store, 'siteActive').mockResolvedValue(false)],
+    ['terminated', 'site_frozen', async () => store.forgetService(site.serviceId)],
+  ])('a service %s while the files upload: nothing goes live', async (_what, code, event) => {
+    const before = new Map([...fs.files].map(([p, f]) => [p, f.data.toString('base64')]));
+    const write = fs.write.bind(fs);
+    let sent = false;
+    vi.spyOn(fs, 'write').mockImplementation(async (p, d) => {
+      if (!sent) await event();
+      sent = true;
+      return write(p, d);
+    });
+    await expect(svc.publish({ site, fs, facts: facts() })).rejects.toMatchObject({ code });
+    expect(sent).toBe(true);
+    expect(new Map([...fs.files].map(([p, f]) => [p, f.data.toString('base64')]))).toEqual(before);
+    expect(await core.listReleases(site.id)).toEqual([]);
+    expect(store.rows.size).toBe(0);
+  });
+
+  it('the lock was lost meanwhile: nothing goes live', async () => {
+    const lost = Object.assign(<T>(_id: number, fn: (held: () => boolean) => Promise<T>) => fn(() => false), { isHeld: async () => false });
+    const s2 = new StarterSiteService({ renderer: r, core, drafter: new StarterDrafter({ renderer: r, ledger, provider: null, settings: { enabled: false, maxOutputTokens: 1, maxUsdPerDraft: 1, monthlyUsd: 1, timeoutMs: 1, priceInPerMTok: 1, priceOutPerMTok: 1 } }), ledger, store, lock: lost });
+    await expect(s2.publish({ site, fs, facts: facts() })).rejects.toMatchObject({ code: 'publish_failed' });
+    expect(await core.listReleases(site.id)).toEqual([]);
+  });
+
   it('a check while a publish runs answers busy instead of reading a half-written site', async () => {
     let release!: () => void;
     const gate = new Promise<void>((ok) => (release = ok));

@@ -7,8 +7,8 @@ import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { StarterDrafter } from '../src/starter/draft.js';
 import { buildRequest, shownSlots, type DraftRequest } from '../src/starter/prompt.js';
 import type { DraftProvider } from '../src/starter/providers.js';
-import { checkFacts, MemoryStarterStore, memoryServiceLock, StarterSiteService } from '../src/starter/site.js';
-import { loadRenderer, type Facts, type Renderer } from '../src/starter/templates.js';
+import { checkFacts, MemoryStarterStore, memoryServiceLock, reuseTexts, StarterSiteService } from '../src/starter/site.js';
+import { loadRenderer, type Facts, type GivenSlots, type Renderer } from '../src/starter/templates.js';
 import { fullSkeletonFiles } from './fixtures/skeleton.js';
 
 /** Every bundled template, with the templates repo's own fixtures: draft request, publish, check. */
@@ -33,10 +33,27 @@ beforeAll(async () => {
   r = await loadRenderer();
 });
 
-describe('bundled templates (v0.1.5)', () => {
+describe('bundled templates (v0.1.6)', () => {
+  it('keeps the page title when only a price changes, not when an item or the description does', () => {
+    const facts = JSON.parse(readFileSync(new URL('general-full.json', DIR), 'utf8')) as Facts;
+    const texts = JSON.parse(readFileSync(new URL('general-full.slots.json', DIR), 'utf8')) as GivenSlots;
+    const tpl = r.loadTemplate('general');
+    const after = (edit: (f: Facts) => void) => {
+      const f = structuredClone(facts);
+      edit(f);
+      const kept = reuseTexts(r, tpl, texts, facts, f);
+      return [kept.es?.['meta.title'], kept.en?.['meta.title']];
+    };
+    const titles = [texts.es!['meta.title'], texts.en!['meta.title']];
+    expect(titles[0]).toContain('·');
+    expect(after((f) => (f.items![0]!.price = '₡99 000'))).toEqual(titles);
+    expect(after((f) => (f.items![0]!.name = 'Sillas de comedor'))).toEqual([undefined, undefined]);
+    expect(after((f) => (f.business.description = 'Hacemos sillas nuevas.'))).toEqual([undefined, undefined]);
+  });
+
   it('bundles all five templates', () => {
     expect(r.available().sort()).toEqual(['general', 'restaurante', 'servicios', 'tienda', 'turismo']);
-    expect(r.pinned).toMatch(/^v0\.1\.5 \(b2ad75c/);
+    expect(r.pinned).toMatch(/^v0\.1\.6 \(2b9e382/);
   });
 
   it.each(fixtures)('%s: builds draft requests, publishes over the placeholder, re-publishes while unchanged', async (file) => {
@@ -70,6 +87,9 @@ describe('bundled templates (v0.1.5)', () => {
     // Only the chosen photo is published, not the whole set.
     expect([...fs.files.keys()].filter((p) => /^images\/hero\.jpg$/.test(p))).toHaveLength(1);
     expect([...fs.files.keys()].filter((p) => p.startsWith('images/')).length).toBeLessThanOrEqual(8);
+    // The phone-size cover goes along wherever the page uses it, and nothing points to a missing image.
+    for (const m of fs.text('index.html')!.replace(/<!--[\s\S]*?-->/g, '').matchAll(/\/(images\/[\w.-]+\.(?:webp|jpg|png))/g)) expect([...fs.files.keys()]).toContain(m[1]);
+    expect(fs.files.has('images/hero-phone.webp')).toBe(facts.template !== 'servicios');
     expect((await svc.classify(site, fs)).kind).toBe('starter_unchanged');
     const again = await svc.publish({ site, fs, facts });
     expect(again.mode).toBe('update');

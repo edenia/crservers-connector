@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { StarterDrafter, worstCaseUsd, type DraftSettings } from '../src/starter/draft.js';
+import { stripMarkup } from '../src/starter/sanitize.js';
 import { buildRequest, shownSlots, type DraftRequest } from '../src/starter/prompt.js';
 import { AnthropicDraftProvider, OpenAIDraftProvider, ProviderError, type DraftCall, type DraftProvider } from '../src/starter/providers.js';
 import { loadRenderer, type Facts, type Renderer } from '../src/starter/templates.js';
@@ -96,6 +97,20 @@ describe('the request', () => {
     expect(es.user.indexOf('photo_options')).toBeLessThan(es.user.indexOf('<business_facts>'));
     expect(buildRequest(r, tpl, noPhoto, 'en', slots).photoIds).toEqual([]);
     expect(buildRequest(r, tpl, { ...noPhoto, photo: tpl.photos[1]!.id }, 'es', slots).photoIds).toEqual([]);
+  });
+
+  it('asks for a page title that starts with the service and keeps the business name', () => {
+    for (const name of r.available()) {
+      const tpl = r.loadTemplate(name);
+      const facts = { ...fullFacts, template: name };
+      const req = buildRequest(r, tpl, facts, 'es', shownSlots(r, tpl, facts));
+      const props = (req.schema as { properties: Record<string, { description: string }> }).properties;
+      expect(props.meta__title!.description).toMatch(/search results: start with what the business does/);
+      expect(props.meta__title!.description).toContain('Always include the business name');
+      expect(props.meta__description!.description).not.toContain('search results');
+    }
+    // The separator we ask for survives the clean-up of the AI text ("|" would not).
+    expect(stripMarkup('Restauración de muebles · Taller Los Robles')).toBe('Restauración de muebles · Taller Los Robles');
   });
 
   it('builds strict schemas with keys free of dots', () => {

@@ -59,13 +59,18 @@ const TYPE_HINT: Record<SlotSpec['type'], string> = {
   paragraph: 'a short paragraph (2 to 4 sentences)',
 };
 
+/** Extra guidance for a slot whose job its type and length don't tell. The page title is the link text in Google. */
+const SLOT_HINT: Record<string, string> = {
+  'meta.title': ' This is the page title shown in search results: start with what the business does or sells, in the words a customer would search for, then its area if there is one, then " · " and the business name exactly as given. Always include the business name; if space is short, shorten the first part.',
+};
+
 export function buildRequest(r: Renderer, tpl: Template, facts: Facts, lang: Lang, slots: SlotSpec[]): DraftRequest {
   const wantItems = facts.languages.length > 1 && lang === facts.languages[1] && (facts.items?.length ?? 0) > 0;
   const data = factsForDraft(r, facts, slots, wantItems);
   const keys = new Map(slots.map((s) => [slotKey(s.id), s]));
   const properties: Record<string, unknown> = {};
   for (const [k, s] of keys) {
-    properties[k] = { type: 'string', description: `${TYPE_HINT[s.type]}, at most ${s.max} characters. May use: ${s.facts.length ? s.facts.join(', ') : 'no specific fact (generic wording)'}.` };
+    properties[k] = { type: 'string', description: `${TYPE_HINT[s.type]}, at most ${s.max} characters. May use: ${s.facts.length ? s.facts.join(', ') : 'no specific fact (generic wording)'}.${SLOT_HINT[s.id] ?? ''}` };
   }
   if (wantItems) {
     properties.items = {

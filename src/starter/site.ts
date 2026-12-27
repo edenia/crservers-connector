@@ -585,12 +585,16 @@ function onlyLanguages(given: GivenSlots, langs: Lang[]): GivenSlots {
 
 /**
  * Texts kept from an earlier draft for new facts: a slot whose facts changed gets plain substitution, and item
- * translations go when the items changed. A template change keeps the slots both templates share.
+ * translations go when the items changed (their names or texts, not a price). A template change keeps the slots both
+ * templates share.
  */
 export function reuseTexts(r: Renderer, tpl: Template, given: GivenSlots, oldFacts: Facts, newFacts: Facts): GivenSlots {
   // Kept texts are checked again against the new facts: a text may mention a fact its slot doesn't list.
   const idx = indexFacts(factsForDraft(r, newFacts, shownSlots(r, tpl, newFacts), true));
-  const same = (p: string) => JSON.stringify(r.fact(oldFacts, p) ?? null) === JSON.stringify(r.fact(newFacts, p) ?? null);
+  // Prices never go to the draft, so a new price leaves its texts valid.
+  const drafted = (f: Facts) => JSON.stringify((f.items ?? []).map(({ name, text }) => [name, text ?? '']));
+  const itemsSame = drafted(oldFacts) === drafted(newFacts);
+  const same = (p: string) => (p === 'items' ? itemsSame : JSON.stringify(r.fact(oldFacts, p) ?? null) === JSON.stringify(r.fact(newFacts, p) ?? null));
   const ids = new Map(tpl.manifest.slots.map((s) => [s.id, s]));
   const out: GivenSlots = {};
   for (const lang of newFacts.languages) {
@@ -602,7 +606,6 @@ export function reuseTexts(r: Renderer, tpl: Template, given: GivenSlots, oldFac
       const spec = ids.get(id);
       if (spec && ['business.name', ...spec.facts].every(same) && !checkText(text, idx, lang)) keep[id] = text;
     }
-    const itemsSame = JSON.stringify((oldFacts.items ?? []).map(({ name, text }) => [name, text ?? ''])) === JSON.stringify((newFacts.items ?? []).map(({ name, text }) => [name, text ?? '']));
     if (g.items && itemsSame) keep.items = g.items;
     if (Object.keys(keep).length) out[lang] = keep;
   }

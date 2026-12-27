@@ -59,13 +59,32 @@ const TYPE_HINT: Record<SlotSpec['type'], string> = {
   paragraph: 'a short paragraph (2 to 4 sentences)',
 };
 
+/** Characters the draft is asked for in the page title: about what search results show. The slot's own limit may be higher. */
+const TITLE_CHARS = 60;
+
+/**
+ * Extra guidance for the page title, the link text in search results: the service, the area, " · ", the name. What
+ * fits is decided here, not by the model, so both languages of a site mention the same facts (crossCheck).
+ */
+export function titleHint(facts: Facts, max: number): string {
+  const SERVICE = 7; // least room for a service ("Dental")
+  const name = facts.business.name.trim();
+  const room = max - [...name].length - 3;
+  if (room < SERVICE) return ' This is the page title shown in search results: answer with the business name only, exactly as given.';
+  const area = facts.location?.area?.trim();
+  const withArea = area && room - [...area].length - 4 >= SERVICE;
+  return ` This is the page title shown in search results: start with what the business does or sells, in the words a customer would search for, then ${withArea ? 'its area (location.area), then ' : ''}" · " and the business name exactly as given.${area && !withArea ? ' Leave the area out: it does not fit.' : ''} Always keep the business name${withArea ? ' and the area' : ''}; if space is short, shorten the service.`;
+}
+
 export function buildRequest(r: Renderer, tpl: Template, facts: Facts, lang: Lang, slots: SlotSpec[]): DraftRequest {
   const wantItems = facts.languages.length > 1 && lang === facts.languages[1] && (facts.items?.length ?? 0) > 0;
   const data = factsForDraft(r, facts, slots, wantItems);
   const keys = new Map(slots.map((s) => [slotKey(s.id), s]));
   const properties: Record<string, unknown> = {};
   for (const [k, s] of keys) {
-    properties[k] = { type: 'string', description: `${TYPE_HINT[s.type]}, at most ${s.max} characters. May use: ${s.facts.length ? s.facts.join(', ') : 'no specific fact (generic wording)'}.` };
+    const isTitle = s.id === 'meta.title';
+    const max = isTitle ? Math.min(s.max, TITLE_CHARS) : s.max;
+    properties[k] = { type: 'string', description: `${TYPE_HINT[s.type]}, at most ${max} characters. May use: ${s.facts.length ? s.facts.join(', ') : 'no specific fact (generic wording)'}.${isTitle ? titleHint(facts, max) : ''}` };
   }
   if (wantItems) {
     properties.items = {

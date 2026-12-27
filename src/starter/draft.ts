@@ -147,7 +147,9 @@ export class StarterDrafter implements Drafter {
     for (const [key, spec] of req.keys) {
       const v = stripMarkup(obj[key]);
       if (!v) continue;
-      if (checkText(v, idx, req.lang, { heading: spec.type === 'heading' })) {
+      // The renderer clips long texts at the end, which in the title is the business name: use the fallback instead.
+      const tooLong = spec.id === 'meta.title' && [...v].length > spec.max;
+      if (tooLong || checkText(v, idx, req.lang, { heading: spec.type === 'heading' })) {
         rejected++;
         continue;
       }

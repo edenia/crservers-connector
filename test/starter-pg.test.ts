@@ -1,8 +1,9 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { siteSetupKey } from '../src/auth/sitesetup.js';
 import { b64url, hmac } from '../src/crypto.js';
 import { migrate } from '../src/db/migrate.js';
 import { SiteRepo } from '../src/sites.js';
@@ -248,11 +249,18 @@ describe('the stored folder layout (Postgres)', () => {
     };
     try {
       expect(await check({ kind: 'main' })).toEqual({ kind: 'main', protected_dirs: ['tienda', 'blog'], layout_checked_at: confirmed });
+      // New login details for a known site don't change its kind or folders either.
+      const iv = randomBytes(12);
+      const c = createCipheriv('aes-256-gcm', siteSetupKey(key), iv);
+      const ct = Buffer.concat([c.update(JSON.stringify({ ftp_host: 'h.example', ftp_user: 'crsconnect@s950.example', ftp_password: 'fake-password-for-this-test' })), c.final()]);
+      const site_setup = `v1.${b64url(iv)}.${b64url(ct)}.${b64url(c.getAuthTag())}`;
+      expect(await check({ kind: 'subdomain', site_setup })).toEqual({ kind: 'main', protected_dirs: ['tienda', 'blog'], layout_checked_at: confirmed });
+      expect((await pool.query('SELECT ftp_user FROM sites WHERE id = $1', [id])).rows[0].ftp_user).toBe('crsconnect@s950.example');
       const sent = await check({ kind: 'main', protected_dirs: ['tienda'] });
       expect(sent.protected_dirs).toEqual(['tienda']);
       expect(sent.layout_checked_at.getTime()).toBeGreaterThan(confirmed.getTime());
       // The check itself reads the site with the stored list.
-      expect(seen).toEqual([['tienda', 'blog'], ['tienda']]);
+      expect(seen).toEqual([['tienda', 'blog'], ['tienda', 'blog'], ['tienda']]);
     } finally {
       server.close();
     }

@@ -256,12 +256,7 @@ export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Ch
   const g = structuredClone(given);
   // No text: the slot goes back to plain wording.
   const setText = (lang: Lang, slot: string, text: string) => void (text ? ((g[lang] ??= {})[slot] = text) : delete g[lang]?.[slot]);
-  if (c.template) {
-    f.template = c.template;
-    // Texts for places the new template doesn't have would no longer be checked, and could come back with an old fact.
-    const ids = new Set(['items', ...r.loadTemplate(c.template).manifest.slots.map((s) => s.id)]);
-    for (const texts of Object.values(g)) for (const id of Object.keys(texts ?? {})) if (!ids.has(id)) delete (texts as Record<string, unknown>)[id];
-  }
+  if (c.template) f.template = c.template;
   if (c.photo) f.photo = c.photo;
   if (c.color) f.brand = { ...f.brand, color: c.color };
   for (const { path, to } of accepted) {
@@ -287,6 +282,11 @@ export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Ch
     }
   }
   for (const t of c.texts) setText(t.lang, t.slot, t.text);
+  if (c.template) {
+    // Texts for places the new template doesn't have would no longer be checked, and could come back with an old fact.
+    const ids = new Set(['items', ...r.loadTemplate(c.template).manifest.slots.map((s) => s.id)]);
+    for (const texts of Object.values(g)) for (const id of Object.keys(texts ?? {})) if (!ids.has(id)) delete (texts as Record<string, unknown>)[id];
+  }
   return { facts: r.validateFacts(f), given: g };
 }
 

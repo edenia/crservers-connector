@@ -86,7 +86,7 @@ describe('facts said in the texts', () => {
     const has = (t: string) => new Set(r.loadTemplate(t).manifest.slots.map((x) => x.id));
     const [from, to] = r.available().flatMap((a) => r.available().map((b) => [a, b] as const)).find(([a, b]) => [...has(a)].some((x) => !has(b).has(x)))!;
     const gone = [...has(from)].find((x) => !has(to).has(x))!;
-    const next = applyChanges(r, { ...facts, template: from } as Facts, { es: { [gone]: 'Llame al 2222-3333.', 'hero.title': 'Hola', items: [{ name: 'Mesa', text: '' }] } }, { template: to, texts: [] }, []);
+    const next = applyChanges(r, { ...facts, template: from } as Facts, { es: { [gone]: 'Llame al 2222-3333.', 'hero.title': 'Hola', items: [{ name: 'Mesa', text: '' }] } }, { template: to, texts: [{ lang: 'es', slot: gone, text: 'Otro' }] }, []);
     expect(next.given.es).toEqual({ 'hero.title': 'Hola', items: [{ name: 'Mesa', text: '' }] });
   });
   it('does not ask about a list that is the same, in whatever order the database gives its keys', async () => {

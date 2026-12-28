@@ -3,7 +3,7 @@ import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { templateByWords } from '../src/starter/choose.js';
 import { acceptedParts, applyChanges, buildRevise, readRevise } from '../src/starter/revise.js';
 import { MemoryStarterStore, memoryServiceLock } from '../src/starter/site.js';
-import { loadRenderer, type Facts } from '../src/starter/templates.js';
+import { loadRenderer, type Facts, type GivenSlots } from '../src/starter/templates.js';
 import { MemoryFormStore } from '../src/starter/wizardstore.js';
 import { facts, formSuite } from './fixtures/starter/formsuite.js';
 
@@ -126,6 +126,25 @@ describe('facts said in the texts', () => {
     }
     // What the model is told is what the page shows.
     expect(buildRevise(r, now, { es: { 'hero.lead': 'Con gusto le atendemos.' } }, 'x', 'es').user).toMatch(/"about__body":\s*"Reparamos camas viejas en Alajuela\."/);
+  });
+  it('accepted plain wording is not kept as a written text: each sentence of a new description shows once, also after a later change', async () => {
+    const r = await loadRenderer();
+    const value = 'Fabricamos sillas y mesas a la medida para casas, oficinas y restaurantes de todo el Valle Central. También arreglamos muebles antiguos con cuidado y paciencia. Entregamos a domicilio.';
+    const now = { ...facts, languages: ['es'], business: { ...facts.business, description: 'Reparamos camas viejas en Alajuela.' } } as Facts;
+    const old = 'Reparamos camas viejas en Alajuela con cuidado.';
+    const times = (f: Facts, given: GivenSlots) => {
+      const page = r.renderSite(f, given).get('index.html')!.toString('utf8').split('<main')[1]!;
+      return ['Fabricamos sillas', 'También arreglamos', 'Entregamos a domicilio'].map((x) => page.split(x).length - 1);
+    };
+    for (const es of [{ 'about.body': old }, { 'hero.lead': old }, { 'hero.lead': old, 'about.body': old }]) {
+      const v = readRevise(r, now, { es }, value, json({ facts: [{ path: 'business.description', value }] }));
+      const one = applyChanges(r, now, { es }, v.changes, v.proposed);
+      expect(times(one.facts, one.given), Object.keys(es).join()).toEqual([1, 1, 1]);
+      // Then only the cover text changes.
+      const w = readRevise(r, one.facts, one.given, 'otro texto en la portada', json({ texts: [{ lang: 'es', slot: 'hero__lead', text: 'Muebles con historia.', follows_fact: false }] }));
+      const two = applyChanges(r, one.facts, one.given, w.changes, w.proposed);
+      expect(times(two.facts, two.given), Object.keys(es).join()).toEqual([1, 1, 1]);
+    }
   });
   it('another template: texts for places it does not have go, so an old fact cannot come back with them', async () => {
     const r = await loadRenderer();

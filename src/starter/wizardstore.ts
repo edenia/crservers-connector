@@ -14,7 +14,7 @@ export const FORM_DRAFT_DAYS = 7;
 /** One question to the client: values to confirm, and the other changes of the same message, which wait with it. */
 export interface Proposal {
   id: string;
-  proposed: { path: string; from: unknown; to: unknown }[];
+  proposed: { path: string; from: unknown; to: unknown; plain?: true }[];
   waiting: Changes;
 }
 

@@ -125,7 +125,8 @@ export function buildRevise(r: Renderer, facts: Facts, given: GivenSlots, messag
 
 export interface Revision {
   changes: Changes;
-  proposed: { path: string; from: unknown; to: unknown }[];
+  /** `plain`: `to` is the plain wording the page would show now. Accepted, the text is no longer a written one. */
+  proposed: { path: string; from: unknown; to: unknown; plain?: true }[];
   /** What the model says it couldn't do (plain text). */
   notDone: string;
   /** Values dropped by the checks. */
@@ -265,7 +266,7 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
     ];
     for (const s of staleTexts(r, facts, next.facts, next.given, upcoming)) {
       const path = `texts.${s.lang}.${s.slot}`;
-      if (!out.proposed.some((p) => p.path === path) && !out.changes.texts.some((t) => t.lang === s.lang && t.slot === s.slot)) out.proposed.push({ path, from: String(given[s.lang]![s.slot]), to: s.text });
+      if (!out.proposed.some((p) => p.path === path) && !out.changes.texts.some((t) => t.lang === s.lang && t.slot === s.slot)) out.proposed.push({ path, from: String(given[s.lang]![s.slot]), to: s.text, plain: true });
     }
   }
 
@@ -282,7 +283,7 @@ export interface Applied {
 }
 
 /** The draft with the changes and the accepted values. Throws when the resulting facts are not valid. */
-export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Changes, accepted: { path: string; to: unknown }[]): Applied {
+export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Changes, accepted: { path: string; to: unknown; plain?: true }[]): Applied {
   const f = structuredClone(facts) as Facts & Record<string, unknown>;
   const g = structuredClone(given);
   // No text: the slot goes back to plain wording.
@@ -290,10 +291,10 @@ export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Ch
   if (c.template) f.template = c.template;
   if (c.photo) f.photo = c.photo;
   if (c.color) f.brand = { ...f.brand, color: c.color };
-  for (const { path, to } of accepted) {
+  for (const { path, to, plain } of accepted) {
     if (path.startsWith('texts.')) {
       const [, lang, ...slot] = path.split('.');
-      if (facts.languages.includes(lang as Lang)) setText(lang as Lang, slot.join('.'), String(to));
+      if (facts.languages.includes(lang as Lang)) setText(lang as Lang, slot.join('.'), plain ? '' : String(to)); // plain wording follows the other texts, so it isn't kept
       continue;
     }
     if (!([...FACT_PATHS, ...LISTS] as string[]).includes(path)) continue;

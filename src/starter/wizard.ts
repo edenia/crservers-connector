@@ -191,7 +191,7 @@ export class StarterForm {
   }
 
   /** Applies changes and accepted facts as a new revision. */
-  private async change(site: Site, cur: Current, changes: Changes, accepted: { path: string; to: unknown }[], lang: Lang, startedAt: Date, note: string): Promise<Answer> {
+  private async change(site: Site, cur: Current, changes: Changes, accepted: { path: string; to: unknown; plain?: true }[], lang: Lang, startedAt: Date, note: string): Promise<Answer> {
     if (changes.template) {
       // Texts for places the new template doesn't have are not applied, so they are not reported either.
       const slots = new Set(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => s.id));
@@ -235,7 +235,7 @@ export class StarterForm {
         for (const t of changes.texts) if (slots.has(t.slot) && facts.languages.includes(t.lang)) (given[t.lang] ??= {})[t.slot] = t.text;
         for (const a of accepted) {
           const [, l, ...slot] = a.path.startsWith('texts.') ? a.path.split('.') : [];
-          if (l && a.to && slots.has(slot.join('.')) && facts.languages.includes(l as Lang)) (given[l as Lang] ??= {})[slot.join('.')] = String(a.to);
+          if (l && a.to && !a.plain && slots.has(slot.join('.')) && facts.languages.includes(l as Lang)) (given[l as Lang] ??= {})[slot.join('.')] = String(a.to);
         }
       }
       kind = Object.values(given).some(hasText) ? 'ai' : 'plain';

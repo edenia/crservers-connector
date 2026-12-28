@@ -13,7 +13,7 @@ import { factStrings, type Facts } from './templates.js';
  * business has it: prompt.ts sends the available contact channels by name, never their values.) */
 const ALWAYS_OK = ['costa rica'];
 
-const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+export const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const digitsOf = (s: string) => s.replace(/\D/g, '');
 
 export interface FactIndex {
@@ -48,60 +48,21 @@ export function indexFacts(facts: Partial<Facts> | Record<string, unknown>): Fac
 /** The hours of the opening times as people say them: "15:00" is also "3". */
 export const clockForms = (hours: Facts['hours']): number[] => (hours ?? []).flatMap((h) => [h.open, h.close]).map((t) => Number(t.slice(0, 2)) % 12 || 12);
 
-/** The numbers a text gives as a time of day ("hasta las 3", "de 8 a 5", "9-5", "3pm"), with their place; "3 mesas" is none. */
+/** The numbers a text gives as a time of day ("hasta las 3", "de 8 a 5", "3 pm"), with their place; "3 mesas" is none. */
 function clockNumbers(text: string): { at: number; run: string }[] {
   const out: { at: number; run: string }[] = [];
-  const part = String.raw`(?::\d\d)?\s*(?:[ap]\.?\s?m\.?|h)?\s*`; // what may follow the hour: ":30", "am", "p.m.", "h"
-  const to = String.raw`(?:(?:a|to|y|and|hasta|until)\s+|[-–—]\s*)(?:las?\s+)?`;
-  const beforeHour = new RegExp(String.raw`(?:\b(?:a|hasta|desde|de|entre|y)\s+las?|\buntil|\btill|\bat)\s+$`, 'i');
-  const secondHour = new RegExp(String.raw`(?<!\d)\d{1,2}${part}${to}$`, 'i');
-  const firstHour = new RegExp(String.raw`^${part}${to}\d{1,2}(?!\d)`, 'i');
   for (const m of text.matchAll(/(?<!\d)\d{1,2}(?!\d)/g)) {
     const [before, after] = [text.slice(0, m.index), text.slice(m.index + m[0].length)];
-    if (beforeHour.test(before) || secondHour.test(before) || firstHour.test(after) || /^(?::\d\d)?\s*(?:[ap]\.?\s?m|h)\b/i.test(after) || /^:\d\d/.test(after)) out.push({ at: m.index, run: m[0] });
+    const time = /(?:\b(?:a|hasta|desde|de)\s+las?|\buntil|\btill|\bat)\s+$/i.test(before) || /^(?::\d\d)?\s*[ap]\.?\s?m\b/i.test(after) || /^:\d\d/.test(after)
+      || (/\b(?:de|from)\s+$/i.test(before) && /^(?::\d\d)?\s*(?:[ap]\.?\s?m\.?\s*)?\s(?:a|to)\s+(?:las?\s+)?\d{1,2}(?!\d)/i.test(after))
+      || /\b(?:de|from)\s+(?:las?\s+)?\d{1,2}(?::\d\d)?\s*(?:[ap]\.?\s?m\.?\s*)?\s(?:a|to)\s+(?:las?\s+)?$/i.test(before);
+    if (time) out.push({ at: m.index, run: m[0] });
   }
   return out;
 }
 
 /** The opening hours (as said on a clock) that a text mentions. */
 export const clockMentions = (text: string): number[] => clockNumbers(text).map((c) => Number(c.run));
-
-/** A phone or price as people may write it: up to three signs between its digits, and a phone also without its country code. */
-function written(d: string): RegExp {
-  const digits = (x: string) => x.split('').join(String.raw`[^\p{L}\d]{0,3}`);
-  return new RegExp(String.raw`(?<!\d)(?:${d.length > 8 ? `${digits(d)}|${digits(d.slice(-8))}` : digits(d)})(?!\d)`, 'gu');
-}
-
-/**
- * The index to check an already accepted text against new facts: what the text says beyond the old facts (the owner
- * asked for it, or staff wrote it) stays allowed; what came from an old fact must be in the new ones. For numbers the
- * doubt goes against the text: one that may be part of a changed phone, price or hour counts as outdated.
- */
-export function indexForKept(text: string, before: Record<string, unknown>, after: Record<string, unknown>): FactIndex {
-  const [old, now] = [indexFacts(before), indexFacts(after)];
-  // The new facts' own numbers are right however they are written: only the rest is looked at.
-  let rest = text;
-  for (const d of now.digits) if (d.length >= 4) rest = rest.replace(written(d), (x) => x.replace(/\d/g, '#'));
-  const gone = old.digits.filter((d) => !now.digits.includes(d));
-  const outdated = new Set<string>();
-  for (const d of gone) if (d.length >= 4) for (const m of rest.match(written(d)) ?? []) for (const run of m.match(/\d+/g)!) outdated.add(run);
-  for (const run of rest.match(/\d+/g) ?? []) if (gone.some((d) => d === run || (run.length >= 3 && d.includes(run)))) outdated.add(run);
-  const times = new Set(clockNumbers(rest).map((c) => c.at));
-  for (const m of rest.matchAll(/(?<!\d)\d{1,2}(?!\d)/g)) {
-    const h = Number(m[0]);
-    // "5 habitaciones" is no hour; a number that stands alone may be one.
-    const counts = /^\s+\p{L}{4,}/u.test(rest.slice(m.index + m[0].length)) && !times.has(m.index);
-    if (old.clock.has(h) && !now.clock.has(h) && !counts) outdated.add(m[0]);
-  }
-  const said = [
-    ...(text.match(/[^\s@,;:()]+@[^\s@,;:()]+/g) ?? []).filter((e) => !old.emails.has(e.toLowerCase().replace(/\.$/, ''))),
-    ...(text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => /\d/.test(w) || !old.words.has(fold(w))),
-  ];
-  const idx = indexFacts({ ...after, said });
-  // Outdated numbers are not allowed, even when another new fact happens to have the same digits.
-  idx.digits = idx.digits.filter((d) => !outdated.has(d));
-  return idx;
-}
 
 export type Rejection = 'number' | 'email' | 'phone' | 'url' | 'name' | 'empty' | 'tuteo';
 

@@ -1,9 +1,9 @@
 import { block, plainRequest } from './helpers.js';
 import { factStrings, type Facts, type GivenSlots, type Lang, type Renderer, type SlotSpec } from './templates.js';
 import type { DraftRequest } from './prompt.js';
-import { contactChannels, knownFacts, shownSlots, slotKey } from './prompt.js';
+import { contactChannels, keepsFacts, knownFacts, shownSlots, slotKey } from './prompt.js';
 import { stripMarkup } from './sanitize.js';
-import { checkText, clockForms, clockMentions, indexFacts, indexForKept } from './validate.js';
+import { checkText, clockForms, clockMentions, indexFacts } from './validate.js';
 import type { Changes } from './wizardstore.js';
 
 /**
@@ -189,7 +189,11 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
   // Texts may use the facts, what the page already says, and the owner's own words in this message.
   const shown = Object.values(texts).flatMap((t) => Object.values(t!));
   const newHours = out.proposed.find((p) => p.path === 'hours')?.to as Facts['hours'] | null | undefined;
-  const idx = indexFacts({ ...knownFacts(r, facts), clock: [...clockForms(facts.hours), ...clockForms(newHours ?? undefined)], said: [message, ...shown, ...factStrings(out.proposed.map((p) => p.to))] });
+  // With a new fact proposed they are written for the new facts: a number from the page may be the old phone or price.
+  const factProposals = out.proposed.slice();
+  const next = factProposals.length ? applyChanges(r, facts, given, { texts: [] }, factProposals) : null;
+  const spoken = next ? shown.flatMap((t) => t.split(/\s+/)).filter((x) => !/\p{Nd}/u.test(x)) : shown;
+  const idx = indexFacts({ ...knownFacts(r, next?.facts ?? facts), said: [message, ...spoken] });
   // All the item translations or none, as in the first draft.
   const second = out.changes.itemsSecond;
   if (second?.some((x) => !x.name || checkText(x.name, idx, facts.languages[1], { heading: true }) || (x.text && checkText(x.text, idx, facts.languages[1])))) {
@@ -225,9 +229,7 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
   if (typeof j.color === 'string' && /^#[0-9a-f]{6}$/i.test(j.color) && j.color.toLowerCase() !== facts.brand?.color?.toLowerCase()) out.changes.color = j.color.toLowerCase();
 
   // Written texts that say an old fact and that the model didn't mention: propose the plain wording for them.
-  const newFacts = out.proposed.filter((p) => !p.path.startsWith('texts.'));
-  if (newFacts.length) {
-    const next = applyChanges(r, facts, given, { texts: [] }, newFacts);
+  if (next) {
     for (const s of staleTexts(r, facts, next.facts, next.given)) {
       const path = `texts.${s.lang}.${s.slot}`;
       if (!out.proposed.some((p) => p.path === path) && !out.changes.texts.some((t) => t.lang === s.lang && t.slot === s.slot)) out.proposed.push({ path, from: String(given[s.lang]![s.slot]), to: s.text });
@@ -284,7 +286,7 @@ export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Ch
 /** Written texts that say something of the old facts that is not in the new ones, with the plain wording for each. */
 export function staleTexts(r: Renderer, before: Facts, after: Facts, given: GivenSlots): { lang: Lang; slot: string; text: string }[] {
   const tpl = r.loadTemplate(after.template);
-  const [old, now] = [knownFacts(r, before), knownFacts(r, after)];
+  const allowed = keepsFacts(r, tpl, before, after);
   const out: { lang: Lang; slot: string; text: string }[] = [];
   for (const lang of after.languages) {
     const plain = r.fallbackSlots(tpl, after, lang);
@@ -293,7 +295,7 @@ export function staleTexts(r: Renderer, before: Facts, after: Facts, given: Give
       if (typeof t !== 'string' || !t) continue;
       const heading = { heading: s.type === 'heading' };
       // Informal Spanish (staff may write freely) is not about this change: it is only checked for 'es'.
-      if (checkText(t, indexForKept(t, old, now), lang === 'es' ? undefined : lang, heading)) out.push({ lang, slot: s.id, text: String(plain[s.id] ?? '') });
+      if (!allowed(t, lang === 'es' ? undefined : lang, heading)) out.push({ lang, slot: s.id, text: String(plain[s.id] ?? '') });
     }
   }
   return out;

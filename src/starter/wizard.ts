@@ -200,7 +200,9 @@ export class StarterForm {
     }
     let { facts, given } = next;
     // Texts that say an old fact and weren't replaced go back to plain wording made from the new facts.
-    const stale = accepted.length ? staleTexts(this.d.renderer, cur.facts, facts, given) : [];
+    // The texts just accepted or asked for were checked with the new facts already.
+    const fresh = new Set([...accepted.filter((a) => a.to).map((a) => a.path), ...changes.texts.map((t) => `texts.${t.lang}.${t.slot}`)]);
+    const stale = accepted.length ? staleTexts(this.d.renderer, cur.facts, facts, given).filter((s) => !fresh.has(`texts.${s.lang}.${s.slot}`)) : [];
     for (const s of stale) delete given[s.lang]![s.slot];
     let kind = cur.kind;
     let rewritten = false;

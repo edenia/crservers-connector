@@ -50,7 +50,9 @@ describe('facts said in the texts', () => {
     for (const t of ['Abrimos a las 9.', 'Atendemos de 9 a 5.', 'Abierto de 9 a.m. a 5 p.m.']) expect(text(t), t).toBe(1);
     for (const t of ['Con 9 años de experiencia.', 'Abrimos a las 8.']) expect(text(t), t).toBe(0);
     const later = (t: string) => readRevise(r, g, { es: { 'contact.lead': t } }, 'cerramos a las 6', json({ hours_changed: true, hours: hours('09:00', '18:00') })).proposed.map((p) => p.path);
-    expect(later('Tenemos 5 habitaciones.')).toEqual(['hours']);
+    // With new hours, any number that is in no fact may be an old hour.
+    expect(later('Tenemos 5 habitaciones.')).toEqual(['hours', 'texts.es.contact.lead']);
+    expect(later('Tenemos habitaciones Dobles.')).toEqual(['hours']);
     expect(later('Atendemos de 9 a 5.')).toEqual(['hours', 'texts.es.contact.lead']);
   });
   it('an unrelated text does not wait for the answer because of an ordinary word, and informal staff texts are left alone', async () => {
@@ -59,6 +61,9 @@ describe('facts said in the texts', () => {
     expect(v.proposed.map((p) => p.path)).toEqual(['business.description']);
     const phone = readRevise(r, { ...facts, contact: { phone: '+50622223333' } } as Facts, { es: { 'contact.lead': 'Escríbenos o llame al 2222-3333.' } }, 'mi teléfono es 2222-4444', json({ facts: [{ path: 'contact.phone', value: '+50622224444' }] }));
     expect(phone.proposed.map((p) => p.path)).toEqual(['contact.phone', 'texts.es.contact.lead']);
+    // A text for the new phone may not repeat the old one from the page: plain wording is offered instead.
+    const again = readRevise(r, { ...facts, contact: { phone: '+50622223333' } } as Facts, { es: { 'contact.lead': 'Llame al 2222-3333.' } }, 'mi teléfono es 2222-4444', json({ facts: [{ path: 'contact.phone', value: '+50622224444' }], texts: [{ lang: 'es', slot: 'contact__lead', text: 'Llame hoy al 2222-3333.', follows_fact: true }] }));
+    expect(again.proposed.find((p) => p.path === 'texts.es.contact.lead')?.to).not.toContain('3333');
     expect(v.changes.texts).toHaveLength(1);
     const w = readRevise(r, facts, {}, 'x', json({ facts: [{ path: 'location.address', value: 'Casa verde para eventos' }], texts: [{ lang: 'es', slot: 'hero__title', text: 'Un lugar para todos', follows_fact: false }] }));
     expect(w.changes.texts).toHaveLength(1);

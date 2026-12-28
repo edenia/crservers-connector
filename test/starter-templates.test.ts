@@ -91,10 +91,30 @@ describe('bundled templates (v0.1.6)', () => {
       expect(kept(t, change), `changed: ${t}`).toBe(false);
       expect(kept(t, area), `unchanged: ${t}`).toBe(true);
     }
-    // What the owner added has nothing to do with those facts.
-    for (const [, change] of cases) for (const t of ['Tenemos 10 parqueos.', 'Tenemos 6 habitaciones.']) expect(kept(t, change), t).toBe(true);
-    // The new phone, asked for in a text before the fact was changed.
-    expect(kept('Llámenos al 2222-4444.', cases[0]![1])).toBe(true);
+    // The same clock hour with other minutes or days: still old.
+    const hours = (h: Facts['hours']) => (f: Facts) => void (f.hours = h);
+    for (const t of HOURS) {
+      expect(kept(t, hours([{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], open: '09:00', close: '17:30' }])), t).toBe(false);
+      expect(kept(t, hours([{ days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'], open: '09:00', close: '17:00' }])), t).toBe(false);
+    }
+    // The owner's own words stay; their numbers don't, because nothing tells them from an old phone or price.
+    for (const [, change] of cases) {
+      expect(kept('Tenemos parqueo Techado.', change)).toBe(true);
+      expect(kept('Tenemos 10 parqueos.', change)).toBe(false);
+    }
+    expect(kept('Tenemos 10 parqueos.', area)).toBe(true);
+    // Two prices that swap places are a change too; the order of the keys is not.
+    const two = { ...structuredClone(base), items: [{ name: 'Mesas', price: '₡500' }, { name: 'Sillas', price: '₡800' }] } as Facts;
+    const swapped = { ...structuredClone(two), items: [{ name: 'Mesas', price: '₡800' }, { name: 'Sillas', price: '₡500' }] } as Facts;
+    const sorted = { ...structuredClone(two), items: two.items!.map((x) => ({ price: x.price, name: x.name })) } as Facts;
+    const keeps = (f: Facts) => reuseTexts(r, tpl, { es: { 'contact.lead': 'Desde 500 colones.' } }, two, f).es?.['contact.lead'] !== undefined;
+    expect(keeps(swapped)).toBe(false);
+    expect(keeps(sorted)).toBe(true);
+    const reversed = { ...structuredClone(two), contact: Object.fromEntries(Object.entries(two.contact!).reverse()) } as Facts;
+    expect(Object.keys(two.contact!).length).toBeGreaterThan(1);
+    expect(keeps(reversed)).toBe(true);
+    // A number that is in the new facts is right, whatever else changed.
+    expect(kept('Más de 25 años.', (f) => void ((f.business.description = 'Con 25 años de servicio.'), (f.contact!.phone = '+50622224444')))).toBe(true);
   });
 
   it('bundles all five templates', () => {

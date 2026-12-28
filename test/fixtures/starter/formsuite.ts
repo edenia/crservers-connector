@@ -450,6 +450,28 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(await w.revise(d, { social_changed: true, social: facts.social })).toMatchObject({ outcome: 'nothing' });
   });
 
+  it('texts accepted with new facts stay and are published; a text that still says the old fact is not offered', async () => {
+    const w = await world();
+    const week = ['mon', 'tue', 'wed', 'thu', 'fri'];
+    const base = { ...facts, contact: { ...facts.contact, phone: '+50622223333' }, hours: [{ days: week, open: '09:00', close: '17:00' }] } as Facts;
+    const d = await w.prepare(1, { facts: base });
+    const text = (slot: string, t: string) => ({ lang: 'es', slot, text: t, follows_fact: true });
+    // New closing time: "9" is an old hour and a new one.
+    const q = await w.revise(d, { hours_changed: true, hours: [{ days: week, open: '09:00', close: '18:00' }], texts: [text('contact__lead', 'Abierto de 9 a 6.'), text('hero__lead', 'Abierto de 9 a 5.')] }, 'cerramos a las 6');
+    expect((q.proposed as { path: string }[]).map((p) => p.path)).toEqual(['hours', 'texts.es.contact.lead']);
+    const a = await w.accept({ ...d, ...q }, ['hours', 'texts.es.contact.lead']);
+    expect(await w.page(a)).toContain('Abierto de 9 a 6.');
+    // A new phone and, in the same message, a number that is in no fact.
+    const q2 = await w.revise(a, { facts: [{ path: 'contact.phone', value: '+50622224444' }], texts: [text('contact__lead', 'Llame al 2222-4444. Tenemos 10 parqueos.')] }, 'mi teléfono es 2222-4444 y tenemos 10 parqueos');
+    const b = await w.accept({ ...a, ...q2 }, ['contact.phone', 'texts.es.contact.lead']);
+    expect(await w.page(b)).toContain('Tenemos 10 parqueos.');
+    // Later, with another phone, the text with numbers is offered in plain wording.
+    const q3 = await w.revise(b, { facts: [{ path: 'contact.phone', value: '+50622225555' }] }, 'mi teléfono es 2222-5555');
+    expect((q3.proposed as { path: string }[]).map((p) => p.path)).toContain('texts.es.contact.lead');
+    await w.form.publishDraft({ site: w.site, withFs: w.withFs, clientId: CLIENT, draftId: String(b.draft_id), revision: Number(b.revision) });
+    expect((await w.fs.read('index.html')).toString()).toContain('Tenemos 10 parqueos.');
+  });
+
   it('is not available without a number of included changes', async () => {
     const w = await world({ changes: 0 });
     await expect(w.prepare(1)).rejects.toMatchObject({ code: 'not_available' });

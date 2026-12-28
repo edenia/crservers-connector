@@ -1,4 +1,4 @@
-import { clockForms } from './validate.js';
+import { checkText, clockForms, fold, indexFacts } from './validate.js';
 import type { Facts, Lang, Renderer, SlotSpec, Template } from './templates.js';
 
 /**
@@ -53,6 +53,38 @@ export function factsForDraft(r: Renderer, facts: Facts, slots: SlotSpec[], with
   const channels = contactChannels(r, facts);
   if (channels.length) out.contact_channels = channels;
   return out;
+}
+
+/** The facts that carry a number, by place, and the opening hours. Key order doesn't matter (jsonb changes it). */
+function numberFacts(f: Facts): string {
+  const out: string[] = [];
+  const walk = (v: unknown, path: string) => {
+    if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, `${path}.${k}`);
+    else if (/\d/.test(String(v ?? ''))) out.push(`${path}=${v}`);
+  };
+  const { version: _v, template: _t, languages: _l, photo: _p, brand: _b, hours, ...rest } = f;
+  walk(rest, '');
+  return JSON.stringify([out.sort(), (hours ?? []).map((h) => [h.days, h.open, h.close])]);
+}
+
+/**
+ * Whether an already accepted text may stay when the facts change. A text made from the new facts always may. What it
+ * says beyond the old facts (the owner asked for it, or staff wrote it) may stay too, except its numbers once any fact
+ * with a number changed: a number that is in no fact may then be the old phone, price or hour, however it is written.
+ */
+export function keepsFacts(r: Renderer, tpl: Template, before: Facts, after: Facts): (text: string, lang?: Lang, opts?: { heading?: boolean }) => boolean {
+  const strict = indexFacts(factsForDraft(r, after, shownSlots(r, tpl, after), true));
+  const old = indexFacts(knownFacts(r, before));
+  const sameNumbers = numberFacts(before) === numberFacts(after);
+  return (text, lang, opts) => {
+    if (!checkText(text, strict, lang, opts)) return true;
+    if (!sameNumbers && /\p{Nd}/u.test(text)) return false;
+    const said = [
+      ...(text.match(/[^\s@,;:()]+@[^\s@,;:()]+/g) ?? []).map((e) => e.replace(/\.+$/, '')).filter((e) => !old.emails.has(e.toLowerCase())),
+      ...(text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !old.words.has(fold(w))),
+    ];
+    return !checkText(text, indexFacts({ ...knownFacts(r, after), said }), lang, opts);
+  };
 }
 
 const LANG_RULES: Record<Lang, string> = {

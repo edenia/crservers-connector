@@ -5,10 +5,9 @@ import type { SiteEntry, SiteFs } from '../deploy/sitefs.js';
 import { isSkeletonPath, matchesSkeleton } from '../deploy/skeleton.js';
 import type { Site } from '../sites.js';
 import type { DraftLedger } from './budget.js';
-import { knownFacts, shownSlots } from './prompt.js';
+import { keepsFacts, shownSlots } from './prompt.js';
 import { stripMarkup } from './sanitize.js';
 import { inServiceTx } from './servicetx.js';
-import { checkText, indexForKept } from './validate.js';
 import type { Drafter, DraftResult } from './draft.js';
 import { type Facts, type GivenSlots, type Lang, type LangTexts, type Renderer, type Template } from './templates.js';
 
@@ -635,8 +634,7 @@ export function onlyLanguages(given: GivenSlots, langs: Lang[]): GivenSlots {
  */
 export function reuseTexts(r: Renderer, tpl: Template, given: GivenSlots, oldFacts: Facts, newFacts: Facts): GivenSlots {
   // Kept texts are checked again against the new facts: a text may mention a fact its slot doesn't list.
-  // What a text says beyond the old facts (the owner asked for it in the website form, or staff wrote it) may stay.
-  const [before, after] = [knownFacts(r, oldFacts), knownFacts(r, newFacts)];
+  const allowed = keepsFacts(r, tpl, oldFacts, newFacts);
   // Prices never go to the draft, so a new price leaves its texts valid.
   const drafted = (f: Facts) => JSON.stringify((f.items ?? []).map(({ name, text }) => [name, text ?? '']));
   const itemsSame = drafted(oldFacts) === drafted(newFacts);
@@ -650,7 +648,7 @@ export function reuseTexts(r: Renderer, tpl: Template, given: GivenSlots, oldFac
     for (const [id, text] of Object.entries(g)) {
       if (id === 'items' || typeof text !== 'string') continue;
       const spec = ids.get(id);
-      if (spec && ['business.name', ...spec.facts].every(same) && !checkText(text, indexForKept(text, before, after), lang)) keep[id] = text;
+      if (spec && ['business.name', ...spec.facts].every(same) && allowed(text, lang)) keep[id] = text;
     }
     if (g.items && itemsSame) keep.items = g.items;
     if (Object.keys(keep).length) out[lang] = keep;

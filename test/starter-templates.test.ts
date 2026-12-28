@@ -113,6 +113,9 @@ describe('bundled templates (v0.1.6)', () => {
     const reversed = { ...structuredClone(two), contact: Object.fromEntries(Object.entries(two.contact!).reverse()) } as Facts;
     expect(Object.keys(two.contact!).length).toBeGreaterThan(1);
     expect(keeps(reversed)).toBe(true);
+    expect(keeps({ ...structuredClone(two), items: [{ name: 'Mesas', price: '₡500' }, { name: 'Sillas', price: 'Mil colones' }] } as Facts)).toBe(false);
+    const words = (price: string) => ({ ...structuredClone(two), items: [{ name: 'Mesas', price }] }) as Facts;
+    expect(reuseTexts(r, tpl, { es: { 'contact.lead': 'Desde ₡5.000.' } }, words('Cinco mil colones'), words('Seis mil colones')).es).toBeUndefined();
     // A number that is in the new facts is right, whatever else changed.
     expect(kept('Más de 25 años.', (f) => void ((f.business.description = 'Con 25 años de servicio.'), (f.contact!.phone = '+50622224444')))).toBe(true);
   });

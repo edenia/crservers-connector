@@ -64,7 +64,8 @@ function numberFacts(f: Facts): string {
   };
   const { version: _v, template: _t, languages: _l, photo: _p, brand: _b, hours, ...rest } = f;
   walk(rest, '');
-  return JSON.stringify([out.sort(), (hours ?? []).map((h) => [h.days, h.open, h.close])]);
+  // A price may be in words.
+  return JSON.stringify([out.sort(), (f.items ?? []).map((x) => x.price ?? ''), (hours ?? []).map((h) => [h.days, h.open, h.close])]);
 }
 
 /**

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { templateByWords } from '../src/starter/choose.js';
-import { buildRevise, readRevise } from '../src/starter/revise.js';
+import { applyChanges, buildRevise, readRevise } from '../src/starter/revise.js';
 import { MemoryStarterStore, memoryServiceLock } from '../src/starter/site.js';
 import { loadRenderer, type Facts } from '../src/starter/templates.js';
 import { MemoryFormStore } from '../src/starter/wizardstore.js';
@@ -67,6 +67,27 @@ describe('facts said in the texts', () => {
     expect(v.changes.texts).toHaveLength(1);
     const w = readRevise(r, facts, {}, 'x', json({ facts: [{ path: 'location.address', value: 'Casa verde para eventos' }], texts: [{ lang: 'es', slot: 'hero__title', text: 'Un lugar para todos', follows_fact: false }] }));
     expect(w.changes.texts).toHaveLength(1);
+  });
+  it('a rewritten text that still says the old fact is shown with the question, whatever the model marked', async () => {
+    const r = await loadRenderer();
+    const week5 = ['mon', 'tue', 'wed', 'thu', 'fri'];
+    const base = { ...facts, location: { area: 'Escazú' }, hours: [{ days: week5, open: '09:00', close: '17:00' }] } as Facts;
+    const ask = (page: string, text: string, more: object) => {
+      const v = readRevise(r, base, { es: { 'contact.lead': page } }, 'cambie eso', json({ texts: [{ lang: 'es', slot: 'contact__lead', text, follows_fact: false }], ...more }));
+      return [v.proposed.map((p) => p.path).includes('texts.es.contact.lead'), v.changes.texts.length];
+    };
+    const later = { hours_changed: true, hours: [{ days: week5, open: '09:00', close: '17:30' }] };
+    expect(ask('Abierto de 9 a 5.', 'Abierto de 9 a 5, con gusto.', later)).toEqual([true, 0]);
+    expect(ask('Estamos en Escazú.', 'Con gusto en Escazú.', { facts: [{ path: 'location.area', value: 'Heredia' }] })).toEqual([true, 0]);
+    expect(ask('Hola.', 'Le atendemos con gusto.', later)).toEqual([false, 1]);
+  });
+  it('another template: texts for places it does not have go, so an old fact cannot come back with them', async () => {
+    const r = await loadRenderer();
+    const has = (t: string) => new Set(r.loadTemplate(t).manifest.slots.map((x) => x.id));
+    const [from, to] = r.available().flatMap((a) => r.available().map((b) => [a, b] as const)).find(([a, b]) => [...has(a)].some((x) => !has(b).has(x)))!;
+    const gone = [...has(from)].find((x) => !has(to).has(x))!;
+    const next = applyChanges(r, { ...facts, template: from } as Facts, { es: { [gone]: 'Llame al 2222-3333.', 'hero.title': 'Hola', items: [{ name: 'Mesa', text: '' }] } }, { template: to, texts: [] }, []);
+    expect(next.given.es).toEqual({ 'hero.title': 'Hola', items: [{ name: 'Mesa', text: '' }] });
   });
   it('does not ask about a list that is the same, in whatever order the database gives its keys', async () => {
     const social = [{ url: 'https://www.facebook.com/ejemplo', network: 'facebook' }];

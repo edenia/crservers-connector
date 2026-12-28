@@ -209,6 +209,8 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
   const proposedOnly = new Set(tokens(values.join(' ')).filter((w) => !already.has(w) && !COMMON.has(w)));
   const [oldClock, newClock] = [clockForms(facts.hours), clockForms(newHours ?? undefined)];
   const saysProposed = (t: string) => tokens(t).some((w) => proposedOnly.has(w)) || clockMentions(t).some((c) => newClock.includes(c) && !oldClock.includes(c));
+  // Nor may one that still says the old fact be saved without being shown.
+  const allowed = next && keepsFacts(r, tpl, facts, next.facts);
   const byKey = new Map(slots.map((s) => [slotKey(s.id), s]));
   const seen = new Set<string>();
   for (const t of rows(j.texts)) {
@@ -220,7 +222,7 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
     if (text === from) continue;
     seen.add(`${l}.${spec.id}`);
     if ((spec.id === 'meta.title' && [...text].length > spec.max) || checkText(text, idx, l, { heading: spec.type === 'heading' })) out.rejected++;
-    else if ((t.follows_fact === true || saysProposed(text)) && out.proposed.some((p) => !p.path.startsWith('texts.'))) out.proposed.push({ path: `texts.${l}.${spec.id}`, from, to: text });
+    else if ((t.follows_fact === true || saysProposed(text) || (allowed && !allowed(text, l, { heading: spec.type === 'heading' }))) && out.proposed.some((p) => !p.path.startsWith('texts.'))) out.proposed.push({ path: `texts.${l}.${spec.id}`, from, to: text });
     else out.changes.texts.push({ lang: l, slot: spec.id, text });
   }
 
@@ -254,7 +256,12 @@ export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Ch
   const g = structuredClone(given);
   // No text: the slot goes back to plain wording.
   const setText = (lang: Lang, slot: string, text: string) => void (text ? ((g[lang] ??= {})[slot] = text) : delete g[lang]?.[slot]);
-  if (c.template) f.template = c.template;
+  if (c.template) {
+    f.template = c.template;
+    // Texts for places the new template doesn't have would no longer be checked, and could come back with an old fact.
+    const ids = new Set(['items', ...r.loadTemplate(c.template).manifest.slots.map((s) => s.id)]);
+    for (const texts of Object.values(g)) for (const id of Object.keys(texts ?? {})) if (!ids.has(id)) delete (texts as Record<string, unknown>)[id];
+  }
   if (c.photo) f.photo = c.photo;
   if (c.color) f.brand = { ...f.brand, color: c.color };
   for (const { path, to } of accepted) {

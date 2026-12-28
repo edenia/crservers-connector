@@ -51,6 +51,75 @@ describe('bundled templates (v0.1.6)', () => {
     expect(after((f) => (f.business.description = 'Hacemos sillas nuevas.'))).toEqual([undefined, undefined]);
   });
 
+  it('on new facts, keeps what the owner or staff added to a text and drops what the old facts said', () => {
+    const facts = JSON.parse(readFileSync(new URL('general-full.json', DIR), 'utf8')) as Facts;
+    const tpl = r.loadTemplate('general');
+    const kept = (text: string, edit: (f: Facts) => void) => {
+      const f = structuredClone(facts);
+      edit(f);
+      return reuseTexts(r, tpl, { es: { 'contact.lead': text } }, facts, f).es?.['contact.lead'];
+    };
+    const [area, phone] = [(f: Facts) => void ((f.location!.area = 'Heredia'), (f.business.description = 'Reparamos muebles.')), (f: Facts) => void (f.contact!.phone = '+50622223333')];
+    expect(kept('Tenemos 10 parqueos.', area)).toBe('Tenemos 10 parqueos.');
+    expect(kept('Le atendemos en Santa Ana, con 10 parqueos.', area)).toBeUndefined();
+    expect(kept('Con gusto le atendemos por WhatsApp, con 10 parqueos.', (f) => void delete f.contact!.whatsapp)).toBeUndefined();
+    expect(kept(`Llame al ${facts.contact!.phone}.`, phone)).toBeUndefined();
+  });
+
+  // Texts with a fact written in every way we could think of. `change`: the fact it says changes, so the text must go.
+  const PHONE = ['Llámenos al 2222-3333.', '+506 2222 3333', '(506) 2222-3333', '22 22 33 33', '2222.3333', '2222–3333', '2222 / 3333', 'Llámenos al 2222-3333. 10 parqueos.', 'Teléfonos 2222-3333 - 8888-7777', 'Llame al 2222-3333 (8888-7777 por WhatsApp).', 'Desde 1998 (2222-3333).', 'Tenemos 10. 2222-3333 es el teléfono.', '2222-3333, 10 parqueos'];
+  const PRICE = ['Desde 4500 colones.', 'Mesas a ₡4.500. 10 parqueos', 'Mesas ₡4.500 (2 sillas)', 'Entre 4.500 - 9.000 colones', '₡4,500', '₡4 500 cada una'];
+  const HOURS = ['Abrimos hasta las 5.', 'Abrimos hasta las 5pm.', 'Abierto de 9am a 5pm.', 'Horario: 9am-5pm', 'Abierto 17h', 'Abierto entre las 9 y las 5.', 'Abierto de lunes a viernes, 9 a 5.', 'Lunes a viernes 9–5', 'Horario: 9 / 5', 'De 09:00 a 17:00'];
+  it('finds a changed phone, price or hour however a text writes it, and keeps the text when another fact changed', () => {
+    const tpl = r.loadTemplate('general');
+    const base = JSON.parse(readFileSync(new URL('general-full.json', DIR), 'utf8')) as Facts;
+    base.contact!.phone = '+50622223333';
+    base.items![0]!.price = '₡4 500';
+    base.hours = [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], open: '09:00', close: '17:00' }];
+    const kept = (text: string, edit: (f: Facts) => void) => {
+      const f = structuredClone(base);
+      edit(f);
+      return reuseTexts(r, tpl, { es: { 'contact.lead': text } }, base, f).es?.['contact.lead'] !== undefined;
+    };
+    const cases: [string[], (f: Facts) => void][] = [
+      [PHONE, (f) => void (f.contact!.phone = '+50622224444')],
+      [PRICE, (f) => void (f.items![0]!.price = '₡5 000')],
+      [HOURS, (f) => void (f.hours = [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], open: '08:00', close: '18:00' }])],
+    ];
+    const area = (f: Facts) => void ((f.location!.area = 'Heredia'), (f.business.description = 'Reparamos muebles.'));
+    for (const [texts, change] of cases) for (const t of texts) {
+      expect(kept(t, change), `changed: ${t}`).toBe(false);
+      expect(kept(t, area), `unchanged: ${t}`).toBe(true);
+    }
+    // The same clock hour with other minutes or days: still old.
+    const hours = (h: Facts['hours']) => (f: Facts) => void (f.hours = h);
+    for (const t of HOURS) {
+      expect(kept(t, hours([{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], open: '09:00', close: '17:30' }])), t).toBe(false);
+      expect(kept(t, hours([{ days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'], open: '09:00', close: '17:00' }])), t).toBe(false);
+    }
+    // The owner's own words stay; their numbers don't, because nothing tells them from an old phone or price.
+    for (const [, change] of cases) {
+      expect(kept('Tenemos parqueo Techado.', change)).toBe(true);
+      expect(kept('Tenemos 10 parqueos.', change)).toBe(false);
+    }
+    expect(kept('Tenemos 10 parqueos.', area)).toBe(true);
+    // Two prices that swap places are a change too; the order of the keys is not.
+    const two = { ...structuredClone(base), items: [{ name: 'Mesas', price: '₡500' }, { name: 'Sillas', price: '₡800' }] } as Facts;
+    const swapped = { ...structuredClone(two), items: [{ name: 'Mesas', price: '₡800' }, { name: 'Sillas', price: '₡500' }] } as Facts;
+    const sorted = { ...structuredClone(two), items: two.items!.map((x) => ({ price: x.price, name: x.name })) } as Facts;
+    const keeps = (f: Facts) => reuseTexts(r, tpl, { es: { 'contact.lead': 'Desde 500 colones.' } }, two, f).es?.['contact.lead'] !== undefined;
+    expect(keeps(swapped)).toBe(false);
+    expect(keeps(sorted)).toBe(true);
+    const reversed = { ...structuredClone(two), contact: Object.fromEntries(Object.entries(two.contact!).reverse()) } as Facts;
+    expect(Object.keys(two.contact!).length).toBeGreaterThan(1);
+    expect(keeps(reversed)).toBe(true);
+    expect(keeps({ ...structuredClone(two), items: [{ name: 'Mesas', price: '₡500' }, { name: 'Sillas', price: 'Mil colones' }] } as Facts)).toBe(false);
+    const words = (price: string) => ({ ...structuredClone(two), items: [{ name: 'Mesas', price }] }) as Facts;
+    expect(reuseTexts(r, tpl, { es: { 'contact.lead': 'Desde ₡5.000.' } }, words('Cinco mil colones'), words('Seis mil colones')).es).toBeUndefined();
+    // A number that is in the new facts is right, whatever else changed.
+    expect(kept('Más de 25 años.', (f) => void ((f.business.description = 'Con 25 años de servicio.'), (f.contact!.phone = '+50622224444')))).toBe(true);
+  });
+
   it('bundles all five templates', () => {
     expect(r.available().sort()).toEqual(['general', 'restaurante', 'servicios', 'tienda', 'turismo']);
     expect(r.pinned).toMatch(/^v0\.1\.6 \(2b9e382/);

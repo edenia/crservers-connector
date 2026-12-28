@@ -5,10 +5,9 @@ import type { SiteEntry, SiteFs } from '../deploy/sitefs.js';
 import { isSkeletonPath, matchesSkeleton } from '../deploy/skeleton.js';
 import type { Site } from '../sites.js';
 import type { DraftLedger } from './budget.js';
-import { factsForDraft, shownSlots } from './prompt.js';
+import { keepsFacts, shownSlots } from './prompt.js';
 import { stripMarkup } from './sanitize.js';
 import { inServiceTx } from './servicetx.js';
-import { checkText, indexFacts } from './validate.js';
 import type { Drafter, DraftResult } from './draft.js';
 import { type Facts, type GivenSlots, type Lang, type LangTexts, type Renderer, type Template } from './templates.js';
 
@@ -24,7 +23,7 @@ export const STARTER_RELEASE_BY = 'Sitio inicial / Starter site';
 /** Author of the draft changes inside the starter release. */
 const STARTER_DRAFT_BY = 'CR Servers';
 
-export type StarterErrorCode = 'not_placeholder' | 'bad_facts' | 'site_frozen' | 'busy' | 'publish_failed';
+export type StarterErrorCode = 'not_placeholder' | 'bad_facts' | 'site_frozen' | 'busy' | 'publish_failed' | 'draft_gone' | 'draft_changed' | 'cap' | 'not_available' | 'prepare_failed';
 
 export class StarterError extends Error {
   constructor(
@@ -115,6 +114,7 @@ export class PgStarterStore implements StarterStore {
       // clock_timestamp: later than now() of any draft or publish that started before this forget.
       await c.query('INSERT INTO starter_forgets (service_id, at) VALUES ($1, clock_timestamp()) ON CONFLICT (service_id) DO UPDATE SET at = EXCLUDED.at', [serviceId]);
       await c.query('DELETE FROM starter_sites WHERE service_id = $1', [serviceId]);
+      await c.query('DELETE FROM starter_previews WHERE service_id = $1', [serviceId]); // its files go too, and its preview links stop working
       await c.query('UPDATE starter_drafts SET slots = NULL, facts = NULL WHERE service_id = $1', [serviceId]);
       // Owner change: the client draft is released so the new owner can get one (its cost stays in the month).
       if (opts.releaseDraft) await c.query('UPDATE starter_drafts SET released_at = now() WHERE service_id = $1 AND NOT staff AND released_at IS NULL', [serviceId]);
@@ -269,6 +269,15 @@ export function checkFacts(r: Renderer, raw: unknown, domain: string): Facts {
 }
 
 
+/** A draft of the website form, published exactly as it was previewed. */
+export interface PreparedSite {
+  facts: Facts;
+  given: GivenSlots;
+  files: Map<string, Buffer>;
+  /** The starter release it was made on ('' = the hosting placeholder). */
+  baseRelease: string;
+}
+
 export class StarterSiteService {
   constructor(private readonly d: StarterDeps) {}
 
@@ -278,9 +287,8 @@ export class StarterSiteService {
    */
   // The owner's "approve every publish" setting is for assistants' publishes; this one is the owner's own action in
   // the client area (or staff's, after talking to the client), so it publishes directly. Undo works as usual.
-  async publish(input: { site: Site; fs: SiteFs; facts: Facts; staff?: boolean; given?: GivenSlots }): Promise<StarterResult> {
+  async publish(input: { site: Site; fs: SiteFs; staff?: boolean; given?: GivenSlots } & ({ facts: Facts; prepared?: undefined; live?: undefined } | { facts?: undefined; prepared: () => Promise<PreparedSite>; live: (r: StarterResult) => Promise<void> })): Promise<StarterResult> {
     const { site, fs } = input;
-    let facts = input.facts;
     if (site.status !== 'active') throw new StarterError('site_frozen', 'Publishing is paused for this service');
     return this.d.lock(site.serviceId, async (held) => {
       // Any check that started before this publish took the lock must not keep its answer, even if this publish
@@ -290,11 +298,23 @@ export class StarterSiteService {
       const startedAt = await this.d.store.now();
       // The caller's copy of the site may be stale: read its status again, now that the publish holds the lock.
       if (!(await this.d.store.siteActive(site.id))) throw new StarterError('site_frozen', 'Publishing is paused for this service');
+      // Read under the lock: no change to the draft can slip in between.
+      const prepared = input.prepared ? await input.prepared() : undefined;
+      let facts = prepared ? prepared.facts : input.facts!;
       const tpl = this.d.renderer.loadTemplate(facts.template);
       const checked = await this.classify(site, fs);
       const { kind, state, live } = checked;
       if (kind === 'changed') {
         throw new StarterError('not_placeholder', 'The site has files that are not the hosting placeholder, and it changed since its starter release');
+      }
+      if (prepared && prepared.baseRelease !== (kind === 'starter_unchanged' ? state!.releaseId : '')) {
+        // These very files are live: an earlier try published them and could not note it. Its answer, and no second release.
+        if (kind === 'starter_unchanged' && sameFiles(prepared.files, state!.files)) {
+          const live: StarterResult = { releaseId: state!.releaseId, releaseNumber: state!.releaseNumber, draft: Object.values(prepared.given).some((g) => g && Object.keys(g).length > 0) ? 'ai' : 'plain', draftOutcome: 'form_draft', url: `https://${site.domain}/`, mode: 'update', languages: facts.languages };
+          await input.live?.(live);
+          return live;
+        }
+        throw new StarterError('not_placeholder', 'The site was published again after this draft was made');
       }
       const mode: StarterResult['mode'] = kind === 'starter_unchanged' ? 'update' : 'first';
 
@@ -302,7 +322,10 @@ export class StarterSiteService {
       let given: GivenSlots;
       let outcome: string;
       let draftPhoto: string | undefined;
-      if (input.given) {
+      if (prepared) {
+        given = prepared.given;
+        outcome = 'form_draft';
+      } else if (input.given) {
         given = sanitizeGiven(input.given);
         outcome = 'staff_texts';
       } else if (mode === 'update' && state) {
@@ -320,19 +343,21 @@ export class StarterSiteService {
           outcome = 'used';
         }
       }
-      // Hero photo: the client's pick; else the one kept from the last starter publish (update) or the draft's;
-      // else the keyword pre-selection. Only ids the template offers.
-      const offered = (id: string | undefined) => (id && tpl.photos.some((p) => p.id === id) ? id : undefined);
-      const photo = offered(facts.photo) ?? (mode === 'update' ? offered(state?.facts.photo) : undefined) ?? offered(draftPhoto) ?? this.d.renderer.suggestPhoto(tpl, facts);
-      facts = { ...facts, photo };
-      given = onlyLanguages(given, facts.languages);
+      if (!prepared) {
+        // Hero photo: the client's pick; else the one kept from the last starter publish (update) or the draft's;
+        // else the keyword pre-selection. Only ids the template offers.
+        const offered = (id: string | undefined) => (id && tpl.photos.some((p) => p.id === id) ? id : undefined);
+        const photo = offered(facts.photo) ?? (mode === 'update' ? offered(state?.facts.photo) : undefined) ?? offered(draftPhoto) ?? this.d.renderer.suggestPhoto(tpl, facts);
+        facts = { ...facts, photo };
+        given = onlyLanguages(given, facts.languages);
+        // Plain substitution can only repeat the facts as the client typed them, in one language: without written
+        // text for the second language, publish the main language only (the client area tells the client).
+        const second = facts.languages[1];
+        if (second && !hasText(given[second])) facts = { ...facts, languages: [facts.languages[0]!] };
+      }
       const usedAi = Object.values(given).some((g) => g && Object.keys(g).length > 0);
-      // Plain substitution can only repeat the facts as the client typed them, in one language: without written
-      // text for the second language, publish the main language only (the client area tells the client).
-      const second = facts.languages[1];
-      if (second && !hasText(given[second])) facts = { ...facts, languages: [facts.languages[0]!] };
 
-      const files = this.d.renderer.renderSite(facts, given);
+      const files = prepared?.files ?? this.d.renderer.renderSite(facts, given);
       const guide = files.get(SITE_GUIDE);
       if (guide && guide.length > SITE_GUIDE_MAX_BYTES) throw new StarterError('publish_failed', 'The rendered site guide is over the guide size limit');
       const stale = mode === 'update' && state ? Object.keys(state.files).filter((p) => !files.has(p) && live.has(p)) : [];
@@ -391,7 +416,9 @@ export class StarterSiteService {
         await this.d.audit
           ?.add(site.id, input.staff ? STARTER_DRAFT_BY : 'owner', 'starter_site', { release: release.number, template: facts.template, template_version: tpl.manifest.version, languages: facts.languages, draft: usedAi ? 'ai' : 'plain', mode, staff: Boolean(input.staff) })
           .catch((e: Error) => bookkeepingFailed('starter_audit_failed', site.serviceId, e));
-        return { releaseId: release.id, releaseNumber: release.number, draft: usedAi ? 'ai' : 'plain', draftOutcome: outcome, url: `https://${site.domain}/`, mode, languages: facts.languages };
+        const result: StarterResult = { releaseId: release.id, releaseNumber: release.number, draft: usedAi ? 'ai' : 'plain', draftOutcome: outcome, url: `https://${site.domain}/`, mode, languages: facts.languages };
+        await input.live?.(result);
+        return result;
       } catch (e) {
         await this.d.core.discardDraft(draft.id, site.id).catch(() => undefined);
         if (e instanceof StarterError) throw e;
@@ -598,9 +625,12 @@ function placeholderOnly(data: Map<string, Buffer>): boolean {
   return true;
 }
 
-const hasText = (g: LangTexts | undefined) => Boolean(g && Object.entries(g).some(([k, v]) => k !== 'items' && typeof v === 'string' && v.trim()));
+/** Whether these are exactly the files of a release (path and hash). */
+export const sameFiles = (files: Map<string, Buffer>, released: Record<string, string>) => files.size === Object.keys(released).length && [...files].every(([p, b]) => released[p] === sha256(b));
 
-function onlyLanguages(given: GivenSlots, langs: Lang[]): GivenSlots {
+export const hasText = (g: LangTexts | undefined) => Boolean(g && Object.entries(g).some(([k, v]) => k !== 'items' && typeof v === 'string' && v.trim()));
+
+export function onlyLanguages(given: GivenSlots, langs: Lang[]): GivenSlots {
   const out: GivenSlots = {};
   for (const l of langs) if (given[l]) out[l] = given[l];
   return out;
@@ -613,7 +643,7 @@ function onlyLanguages(given: GivenSlots, langs: Lang[]): GivenSlots {
  */
 export function reuseTexts(r: Renderer, tpl: Template, given: GivenSlots, oldFacts: Facts, newFacts: Facts): GivenSlots {
   // Kept texts are checked again against the new facts: a text may mention a fact its slot doesn't list.
-  const idx = indexFacts(factsForDraft(r, newFacts, shownSlots(r, tpl, newFacts), true));
+  const allowed = keepsFacts(r, tpl, oldFacts, newFacts);
   // Prices never go to the draft, so a new price leaves its texts valid.
   const drafted = (f: Facts) => JSON.stringify((f.items ?? []).map(({ name, text }) => [name, text ?? '']));
   const itemsSame = drafted(oldFacts) === drafted(newFacts);
@@ -627,7 +657,7 @@ export function reuseTexts(r: Renderer, tpl: Template, given: GivenSlots, oldFac
     for (const [id, text] of Object.entries(g)) {
       if (id === 'items' || typeof text !== 'string') continue;
       const spec = ids.get(id);
-      if (spec && ['business.name', ...spec.facts].every(same) && !checkText(text, idx, lang)) keep[id] = text;
+      if (spec && ['business.name', ...spec.facts].every(same) && allowed(text, lang)) keep[id] = text;
     }
     if (g.items && itemsSame) keep.items = g.items;
     if (Object.keys(keep).length) out[lang] = keep;
@@ -650,6 +680,6 @@ function sanitizeGiven(given: GivenSlots): GivenSlots {
   return out;
 }
 
-function bookkeepingFailed(event: string, serviceId: number, e: Error): void {
+export function bookkeepingFailed(event: string, serviceId: number, e: Error): void {
   console.error(JSON.stringify({ t: new Date().toISOString(), event, service_id: serviceId, error: e.message.slice(0, 200) }));
 }

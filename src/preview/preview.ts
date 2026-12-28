@@ -51,17 +51,22 @@ const MIME: Record<string, string> = {
 };
 
 const T = {
-  es: { banner: 'Vista previa de un borrador', notLive: 'Aún no está publicado.', expiredTitle: 'Esta vista previa ya no está disponible', expiredBody: 'Venció o el borrador ya se publicó o descartó. Pídale a su asistente una vista previa nueva.', notFound: 'No encontrado' },
-  en: { banner: 'Draft preview', notLive: 'Not published yet.', expiredTitle: 'This preview is no longer available', expiredBody: 'It expired, or the draft was already published or discarded. Ask your assistant for a new preview.', notFound: 'Not found' },
+  es: { draft: 'BORRADOR', back: 'Volver a editar', banner: 'Vista previa de un borrador', notLive: 'Aún no está publicado.', expiredTitle: 'Esta vista previa ya no está disponible', expiredBody: 'Venció o el borrador ya se publicó o descartó. Pida una vista previa nueva a su asistente, o vuelva a abrirla desde el área de cliente.', notFound: 'No encontrado' },
+  en: { draft: 'DRAFT', back: 'Back to editing', banner: 'Draft preview', notLive: 'Not published yet.', expiredTitle: 'This preview is no longer available', expiredBody: 'It expired, or the draft was already published or discarded. Ask your assistant for a new preview, or open it again from the client area.', notFound: 'Not found' },
 } as const;
 
 const PATH_RE = /^\/([A-Za-z0-9_-]{20,64})(\/.*)?$/;
 const ABS_URL_RE = /^(?:https?:)?\/\/([^/?#]+)(.*)$/i;
 
 export interface PreviewTarget {
+  /** An assistant's draft; or `form`: a draft of the client area's website form (src/starter/wizardstore.ts). */
   draftId: string;
   siteId: string;
   domain: string;
+  form?: boolean;
+  /** For a form draft: the language of whoever asked for the link, else the site's. */
+  lang?: Lang;
+  serviceId?: number;
 }
 
 export class PreviewService {
@@ -70,6 +75,7 @@ export class PreviewService {
     private readonly sites: SiteRepo,
     private readonly publicUrl: string,
     private readonly fetchLive: LiveFetch = fetch,
+    private readonly clientAreaUrl?: string,
   ) {}
 
   /** A new link for the draft, valid for an hour (or until the draft is published, discarded or expires). */
@@ -85,32 +91,58 @@ export class PreviewService {
     return { url: `${this.publicUrl}/p/${token}/`, expiresAt: r.rows[0].expires_at };
   }
 
-  async resolve(token: string): Promise<PreviewTarget | undefined> {
+  /** The same for a draft of the website form; it always shows the draft's newest revision. */
+  async createFormLink(siteId: string, draftId: string, lang?: Lang): Promise<{ url: string; expiresAt: Date }> {
+    const token = randomToken(24);
+    const r = await this.pool.query(
+      `INSERT INTO preview_links (token_hash, starter_draft_id, site_id, expires_at, lang)
+       SELECT $1, p.draft_id, p.site_id, LEAST(p.expires_at, now() + make_interval(secs => $4)), $5 FROM starter_previews p WHERE p.draft_id = $2 AND p.site_id = $3
+       RETURNING expires_at`,
+      [hashToken(token), draftId, siteId, PREVIEW_TTL_S, lang ?? null],
+    );
+    if (!r.rows[0]) throw new Error('draft not found');
+    return { url: `${this.publicUrl}/p/${token}/`, expiresAt: r.rows[0].expires_at };
+  }
+
+  /** The draft behind a link; `gone` when it can't be shown (any more), with the site's language when it is known. */
+  async resolve(token: string): Promise<PreviewTarget | { gone: true; lang?: Lang }> {
     const r = (await this.pool.query(
-      `SELECT l.draft_id, l.site_id FROM preview_links l JOIN drafts d ON d.id = l.draft_id
-       WHERE l.token_hash = $1 AND l.expires_at > now() AND d.expires_at > now()`,
+      `SELECT l.draft_id, l.starter_draft_id, l.site_id, COALESCE(l.lang, p.facts->'languages'->>0) AS lang,
+         (l.expires_at <= now() OR COALESCE(d.expires_at, p.expires_at, '-infinity') <= now()) AS gone
+       FROM preview_links l LEFT JOIN drafts d ON d.id = l.draft_id LEFT JOIN starter_previews p ON p.draft_id = l.starter_draft_id
+       WHERE l.token_hash = $1`,
       [hashToken(token)],
     )).rows[0];
-    if (!r) return undefined;
-    const site = await this.sites.byId(r.site_id);
-    return site && site.status === 'active' ? { draftId: r.draft_id, siteId: r.site_id, domain: site.domain } : undefined;
+    if (!r) return { gone: true };
+    const lang = r.lang === 'es' || r.lang === 'en' ? { lang: r.lang as Lang } : {};
+    const site = r.gone ? undefined : await this.sites.byId(r.site_id);
+    if (!site || site.status !== 'active') return { gone: true, ...lang };
+    return { draftId: r.draft_id ?? r.starter_draft_id, siteId: r.site_id, domain: site.domain, ...(r.starter_draft_id ? { form: true, serviceId: site.serviceId } : {}), ...lang };
   }
 
   /** The draft's version of one path: content, deleted, or undefined when the draft didn't touch it. */
-  private async draftFile(draftId: string, path: string): Promise<{ deleted: boolean; content: Buffer | null } | undefined> {
-    const r = (await this.pool.query('SELECT deleted, content FROM draft_files WHERE draft_id = $1 AND path = $2', [draftId, path])).rows[0];
+  private async draftFile(t: PreviewTarget, path: string): Promise<{ deleted: boolean; content: Buffer | null } | undefined> {
+    const r = (t.form
+      ? await this.pool.query('SELECT false AS deleted, f.content FROM starter_preview_files f JOIN starter_previews p ON p.site_id = f.site_id WHERE p.draft_id = $1 AND f.path = $2', [t.draftId, path])
+      : await this.pool.query('SELECT deleted, content FROM draft_files WHERE draft_id = $1 AND path = $2', [t.draftId, path])).rows[0];
     return r ? { deleted: r.deleted, content: r.content } : undefined;
   }
 
   /** Express handler mounted at /p. req.path is "/<token>/<site path>". */
   async handle(req: Request, res: Response): Promise<void> {
-    const lang = pickLang(req.get('accept-language'));
+    let lang = pickLang(req.get('accept-language'));
     securityHeaders(res);
     if (req.method !== 'GET' && req.method !== 'HEAD') return void res.status(405).set('allow', 'GET, HEAD').end();
 
     const m = req.path.match(PATH_RE);
-    const target = m ? await this.resolve(m[1]!) : undefined;
-    if (!m || !target) return void res.status(404).type('html').send(page({ lang, title: T[lang].expiredTitle, state: 'info', body: `<p>${T[lang].expiredBody}</p>` }));
+    const target = m ? await this.resolve(m[1]!) : { gone: true as const };
+    if (!m || 'gone' in target) {
+      // The frame may sit in a page of either language: with an unknown draft, both.
+      const known = 'lang' in target ? target.lang : undefined;
+      const langs: Lang[] = known ? [known] : ['es', 'en'];
+      return void res.status(404).type('html').send(page({ lang: langs[0]!, title: langs.map((l) => T[l].expiredTitle).join(' / '), state: 'info', body: langs.map((l) => `<p lang="${l}">${T[l].expiredBody}</p>`).join('') }));
+    }
+    lang = target.lang ?? lang;
     const prefix = `/p/${m[1]}`;
     if (!m[2]) return void res.redirect(302, `${prefix}/`);
 
@@ -134,7 +166,7 @@ export class PreviewService {
         if (e instanceof PathError) continue;
         throw e;
       }
-      const f = await this.draftFile(target.draftId, path);
+      const f = await this.draftFile(target, path);
       if (!f) continue;
       if (f.deleted || !f.content) {
         deleted = true;
@@ -142,7 +174,8 @@ export class PreviewService {
       }
       return void this.send(req, res, target, prefix, lang, MIME[extOf(path)] ?? 'application/octet-stream', f.content, 200);
     }
-    if (deleted) return void this.notFound(res, lang);
+    // A form draft is the whole site: what it lacks is not there, whatever the live site has now.
+    if (deleted || target.form) return void this.notFound(res, lang);
     await this.proxyLive(req, res, target, prefix, lang, m[2] + query);
   }
 
@@ -194,11 +227,16 @@ export class PreviewService {
 
   private send(req: Request, res: Response, t: PreviewTarget, prefix: string, lang: Lang, type: string, body: Buffer, status: number): void {
     let out = body;
-    if (type.startsWith('text/html')) out = Buffer.from(rewriteHtml(body.toString('utf8'), t.domain, prefix, lang), 'utf8');
+    if (type.startsWith('text/html')) out = Buffer.from(rewriteHtml(body.toString('utf8'), t.domain, prefix, lang, t.form ? { back: this.backUrl(req, t) } : undefined), 'utf8');
     else if (type.startsWith('text/css')) out = Buffer.from(rewriteCss(body.toString('utf8'), t.domain, prefix), 'utf8');
     res.status(status).type(type).set('content-length', String(out.length));
     if (req.method === 'HEAD') return void res.end();
     res.end(out);
+  }
+
+  /** The editing page, for a preview in a tab of its own; inside the editing page's frame the way back is around it. */
+  private backUrl(req: Request, t: PreviewTarget): string | undefined {
+    return this.clientAreaUrl && t.serviceId && req.get('sec-fetch-dest') === 'document' ? `${this.clientAreaUrl}/index.php?cmd=crsconnect&action=starter&service=${t.serviceId}&edit=1&step=preview` : undefined;
   }
 
   private notFound(res: Response, lang: Lang): void {
@@ -232,7 +270,7 @@ export function rewriteUrl(url: string, domain: string, prefix: string): string 
 const ATTR_RE = /(\s(?:href|src|action|poster|data|formaction|background)\s*=\s*)(["'])([\s\S]*?)\2/gi;
 const SRCSET_RE = /(\ssrcset\s*=\s*)(["'])([\s\S]*?)\2/gi;
 
-export function rewriteHtml(html: string, domain: string, prefix: string, lang: Lang): string {
+export function rewriteHtml(html: string, domain: string, prefix: string, lang: Lang, form?: { back?: string }): string {
   let out = html.replace(ATTR_RE, (all, pre: string, q: string, url: string) => {
     const r = rewriteUrl(url, domain, prefix);
     return r ? `${pre}${q}${r}${q}` : all;
@@ -248,11 +286,14 @@ export function rewriteHtml(html: string, domain: string, prefix: string, lang: 
   out = rewriteCss(out, domain, prefix); // inline styles and <style> blocks
 
   const banner =
-    `<div style="position:fixed;left:0;right:0;bottom:0;z-index:2147483647;display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap;` +
+    `<div style="${form ? '' : 'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;'}display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap;` +
     `padding:8px 12px;background:linear-gradient(90deg,#009DD4,#005C9F);color:#fff;font:600 14px/1.4 Roboto,Helvetica,Arial,sans-serif;` +
-    `box-shadow:0 -2px 8px rgba(0,0,0,.2)" role="status">${T[lang].banner}: ${escapeHtml(domain)}. <span style="font-weight:400">${T[lang].notLive}</span></div>`;
+    `box-shadow:0 -2px 8px rgba(0,0,0,.2)" role="status">${form ? `<span>${T[lang].draft}</span>` : `${T[lang].banner}: ${escapeHtml(domain)}.`} <span style="font-weight:400">${T[lang].notLive}</span>` +
+    `${form?.back ? `<a href="${escapeHtml(form.back)}" style="color:#fff;text-decoration:underline">${T[lang].back}</a>` : ''}</div>`;
   const robots = '<meta name="robots" content="noindex, nofollow">';
   out = /<head[^>]*>/i.test(out) ? out.replace(/<head[^>]*>/i, (h) => h + robots) : robots + out;
+  // The starter sites have their own bar at the bottom on phones: the banner goes on top there.
+  if (form) return out.replace(/<body[^>]*>/i, (b) => b + banner);
   const lastBody = out.toLowerCase().lastIndexOf('</body>');
   return lastBody >= 0 ? out.slice(0, lastBody) + banner + out.slice(lastBody) : out + banner;
 }

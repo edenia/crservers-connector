@@ -243,6 +243,15 @@ describe('POST /client-area/starter-site', () => {
     expect(await withSiteFs(slow, 's', async () => 2)).toBe(2);
   });
 
+  it('website form drafts: not_available here (not switched on), whatever the call', async () => {
+    const reg = { account_id: 70, domain: DOMAIN, site_setup: setup() };
+    for (const action of ['prepare', 'revise', 'preview', 'publish_draft']) {
+      const res = await call({ service_id: 70, action, facts, registration: reg });
+      expect(res.status).toBe(409);
+      expect(res.json).toMatchObject({ ok: false, error: 'not_available' });
+    }
+  });
+
   it('keeps the stored folder layout when a call does not send one', async () => {
     const reg = { account_id: 71, domain: DOMAIN, kind: 'main' };
     await call({ service_id: 71, action: 'check', registration: { ...reg, protected_dirs: ['tienda'], site_setup: setup() } });

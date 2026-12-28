@@ -64,6 +64,14 @@ const starterSchema = z.object({
   STARTER_AI_HELPER_MAX_USD: z.coerce.number().nonnegative().default(0),
   STARTER_AI_HELPER_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(200).max(8000).default(1500),
   STARTER_AI_HELPER_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
+  /**
+   * Drafts of the client area's website form (prepare, revise, preview, publish_draft). STARTER_DRAFT_CHANGES: changes
+   * included per draft; no default: 0 = the form's drafts are not available. The per-service cap (AI calls and
+   * dollars, all time) has no default either: 0 = no AI for them (plain drafts, no changes by message).
+   */
+  STARTER_DRAFT_CHANGES: z.coerce.number().int().nonnegative().default(0),
+  STARTER_DRAFT_MAX_CALLS: z.coerce.number().int().nonnegative().default(0),
+  STARTER_DRAFT_MAX_USD: z.coerce.number().nonnegative().default(0),
   /** Bundled templates (vendor/site-templates, pinned by scripts/vendor-templates.sh). */
   STARTER_TEMPLATES_DIR: z.string().trim().default(''),
 });
@@ -72,13 +80,16 @@ function loadStarter(env: NodeJS.ProcessEnv): z.infer<typeof starterSchema> {
   const r = starterSchema.safeParse(env);
   if (r.success) return r.data;
   const fields = [...new Set(r.error.issues.map((i) => String(i.path[0])))];
-  // A bad chat-helper setting turns off only the helpers; anything else turns off drafts (and with them helpers).
-  const helpersOnly = fields.every((f) => f.startsWith('STARTER_AI_HELPER'));
-  console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_config_invalid', fields, effect: helpersOnly ? 'chat helpers off' : 'AI drafts off' }));
+  // A bad setting of the form's drafts falls back to 0 (not available), a bad chat-helper setting turns off only the
+  // helpers; anything else turns off drafts (and with them helpers).
+  const others = fields.filter((f) => !f.startsWith('STARTER_DRAFT_'));
+  const helpersOnly = others.every((f) => f.startsWith('STARTER_AI_HELPER'));
+  console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_config_invalid', fields, effect: !others.length ? 'website form drafts limited or off' : helpersOnly ? 'chat helpers off' : 'AI drafts off' }));
   // Keep the valid values, fall back to defaults for the invalid ones.
   const keep = Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith('STARTER_') && !fields.includes(k)));
   const partial = starterSchema.safeParse(keep);
   const base = partial.success ? partial.data : starterSchema.parse({});
+  if (!others.length) return base;
   return helpersOnly ? { ...base, STARTER_AI_HELPERS: 'off' } : { ...base, STARTER_AI_DRAFTS: 'off' };
 }
 

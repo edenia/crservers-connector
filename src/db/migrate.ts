@@ -443,6 +443,54 @@ const MIGRATIONS: { id: string; sql: string }[] = [
     id: '021_starter_listing',
     sql: `ALTER TABLE starter_sites ADD COLUMN listing jsonb;`,
   },
+  {
+    // Drafts of the client area's website form (src/starter/wizard.ts): one row per site with the newest call and the
+    // current unpublished draft (draft_id NULL: none). Kept apart from drafts/draft_files, so assistants never reach
+    // them. The AI calls that write and change them share the starter_drafts ledger (kinds prepare and revise).
+    id: '022_starter_previews',
+    sql: `
+      CREATE TABLE starter_previews (
+        site_id         uuid PRIMARY KEY REFERENCES sites (id) ON DELETE CASCADE,
+        service_id      integer NOT NULL,
+        call_kind       text NOT NULL CHECK (call_kind IN ('prepare', 'revise')),
+        call_state      text NOT NULL CHECK (call_state IN ('working', 'ready', 'failed')),
+        -- The newest prepare, whatever became of it.
+        last_request    text NOT NULL,
+        last_client     integer NOT NULL,
+        draft_id        uuid UNIQUE,
+        -- The prepare that made the current draft.
+        request         text,
+        client_id       integer,
+        revision        integer NOT NULL DEFAULT 0,
+        facts           jsonb,
+        given           jsonb,
+        draft_kind      text CHECK (draft_kind IN ('ai', 'plain', 'live')),
+        design_updated  boolean NOT NULL DEFAULT false,
+        -- The starter release the draft was made on ('' = the hosting placeholder).
+        base_release    text NOT NULL DEFAULT '',
+        changes_used    integer NOT NULL DEFAULT 0,
+        proposal        jsonb,
+        -- Answer of the last publish_draft, given again when its answer was lost.
+        published       jsonb,
+        expires_at      timestamptz NOT NULL
+      );
+      CREATE INDEX starter_previews_service ON starter_previews (service_id);
+      CREATE TABLE starter_preview_files (
+        site_id  uuid NOT NULL REFERENCES starter_previews (site_id) ON DELETE CASCADE,
+        path     text NOT NULL,
+        content  bytea NOT NULL,
+        PRIMARY KEY (site_id, path)
+      );
+      ALTER TABLE preview_links ALTER COLUMN draft_id DROP NOT NULL;
+      ALTER TABLE preview_links ADD COLUMN starter_draft_id uuid;
+      -- The language of the page the link was made for.
+      ALTER TABLE preview_links ADD COLUMN lang text;
+      ALTER TABLE preview_links ADD CONSTRAINT preview_links_one_draft CHECK (num_nonnulls(draft_id, starter_draft_id) = 1);
+      ALTER TABLE starter_drafts DROP CONSTRAINT starter_drafts_kind_check;
+      ALTER TABLE starter_drafts ADD CONSTRAINT starter_drafts_kind_check CHECK (kind IN ('draft', 'suggest', 'parse', 'prepare', 'revise'));
+      ALTER TABLE starter_drafts ADD COLUMN round integer;
+    `,
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<string[]> {

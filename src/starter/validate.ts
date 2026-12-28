@@ -13,7 +13,7 @@ import { factStrings, type Facts } from './templates.js';
  * business has it: prompt.ts sends the available contact channels by name, never their values.) */
 const ALWAYS_OK = ['costa rica'];
 
-const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+export const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const digitsOf = (s: string) => s.replace(/\D/g, '');
 
 export interface FactIndex {
@@ -24,6 +24,8 @@ export interface FactIndex {
   emails: Set<string>;
   /** Folded fact phrases that name things (business name, area), compared across languages. */
   names: string[];
+  /** Opening hours as said on a clock; they count only where a text gives a time. */
+  clock: Set<number>;
 }
 
 export function indexFacts(facts: Partial<Facts> | Record<string, unknown>): FactIndex {
@@ -39,8 +41,28 @@ export function indexFacts(facts: Partial<Facts> | Record<string, unknown>): Fac
   const f = facts as Partial<Facts>;
   const emails = new Set(strs.filter((s) => /^[^\s@]+@[^\s@]+$/.test(s)).map((s) => s.toLowerCase()));
   const names = [f.business?.name, f.location?.area].filter((x): x is string => typeof x === 'string' && x.trim().length > 1).map(fold);
-  return { words, digits, emails, names };
+  const clock = new Set((facts as { clock?: number[] }).clock ?? []);
+  return { words, digits, emails, names, clock };
 }
+
+/** The hours of the opening times as people say them: "15:00" is 15 and also 3. */
+export const clockForms = (hours: Facts['hours']): number[] => (hours ?? []).flatMap((h) => [h.open, h.close]).map((t) => Number(t.slice(0, 2))).flatMap((n) => [n, n % 12 || 12]);
+
+/** The numbers a text gives as a time of day ("hasta las 3", "de 8 a 5", "3 pm"), with their place; "3 mesas" is none. */
+function clockNumbers(text: string): { at: number; run: string }[] {
+  const out: { at: number; run: string }[] = [];
+  for (const m of text.matchAll(/(?<!\d)\d{1,2}(?!\d)/g)) {
+    const [before, after] = [text.slice(0, m.index), text.slice(m.index + m[0].length)];
+    const time = /(?:\b(?:a|hasta|desde|de)\s+las?|\buntil|\btill|\bat)\s+$/i.test(before) || /^(?::\d\d)?\s*[ap]\.?\s?m\b/i.test(after) || /^:\d\d/.test(after)
+      || (/\b(?:de|from)\s+$/i.test(before) && /^(?::\d\d)?\s*(?:[ap]\.?\s?m\.?\s*)?\s(?:a|to)\s+(?:las?\s+)?\d{1,2}(?!\d)/i.test(after))
+      || /\b(?:de|from)\s+(?:las?\s+)?\d{1,2}(?::\d\d)?\s*(?:[ap]\.?\s?m\.?\s*)?\s(?:a|to)\s+(?:las?\s+)?$/i.test(before);
+    if (time) out.push({ at: m.index, run: m[0] });
+  }
+  return out;
+}
+
+/** The opening hours (as said on a clock) that a text mentions. */
+export const clockMentions = (text: string): number[] => clockNumbers(text).map((c) => Number(c.run));
 
 export type Rejection = 'number' | 'email' | 'phone' | 'url' | 'name' | 'empty' | 'tuteo';
 
@@ -70,7 +92,8 @@ export function checkText(text: string, idx: FactIndex, lang?: 'es' | 'en', opts
     if (d.length >= 7 && !idx.digits.some((x) => x === d || x.endsWith(d)) && !groups.every((g) => idx.digits.includes(g))) return 'phone';
   }
   // Whole digit runs only: "20" is not in a fact that says "2015".
-  for (const run of noEmails.match(/\d+/g) ?? []) if (!idx.digits.includes(run)) return 'number';
+  const times = new Set(idx.clock.size ? clockNumbers(noEmails).filter((c) => idx.clock.has(Number(c.run))).map((c) => c.at) : []);
+  for (const m of noEmails.matchAll(/\d+/g)) if (!idx.digits.includes(m[0]) && !times.has(m.index)) return 'number';
   // Proper names: capitalized words that don't start a sentence. English headings are often in title case, where
   // every word is capitalized: there only the numbers, emails, phones and addresses above are checked.
   if (opts.heading && lang === 'en') return null;

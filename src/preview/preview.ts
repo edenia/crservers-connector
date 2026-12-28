@@ -236,7 +236,7 @@ export class PreviewService {
 
   /** The editing page, for a preview in a tab of its own; inside the editing page's frame the way back is around it. */
   private backUrl(req: Request, t: PreviewTarget): string | undefined {
-    return this.clientAreaUrl && t.serviceId && req.get('sec-fetch-dest') === 'document' ? `${this.clientAreaUrl}/index.php?cmd=crsconnect&action=starter&service=${t.serviceId}` : undefined;
+    return this.clientAreaUrl && t.serviceId && req.get('sec-fetch-dest') === 'document' ? `${this.clientAreaUrl}/index.php?cmd=crsconnect&action=starter&service=${t.serviceId}&edit=1&step=preview` : undefined;
   }
 
   private notFound(res: Response, lang: Lang): void {

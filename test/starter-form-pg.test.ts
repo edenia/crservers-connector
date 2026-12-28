@@ -74,7 +74,7 @@ describe('website form drafts (Postgres)', () => {
     // Asked from an English page: its language. In a tab of its own, a way back; in the editing page's frame, none.
     const en = (await preview.createFormLink(site, d.draftId, 'en')).url;
     const open = async (dest: string) => (await fetch(en, { headers: { 'sec-fetch-dest': dest } })).text();
-    expect(await open('document')).toContain('href="https://clients.example/index.php?cmd=crsconnect&amp;action=starter&amp;service=9001"');
+    expect(await open('document')).toContain('href="https://clients.example/index.php?cmd=crsconnect&amp;action=starter&amp;service=9001&amp;edit=1&amp;step=preview"');
     expect(await open('document')).toContain('DRAFT');
     expect(await open('iframe')).not.toContain('clients.example');
     expect(html).toContain('/p/');

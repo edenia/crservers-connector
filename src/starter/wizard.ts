@@ -8,7 +8,7 @@ import type { DraftProvider } from './providers.js';
 import { acceptedParts, applyChanges, buildRevise, phrases, readRevise, REPLY, revisedReply, staleTexts, type Applied, type Revision } from './revise.js';
 import { bookkeepingFailed, hasText, onlyLanguages, sameFiles, StarterError, type ServiceLock, type StarterSiteService, type StarterStore } from './site.js';
 import type { Facts, GivenSlots, Lang, Renderer } from './templates.js';
-import { newId, type Changes, type FormDraft, type FormRow, type FormStore } from './wizardstore.js';
+import { newId, type Call, type Changes, type FormDraft, type FormRow, type FormStore } from './wizardstore.js';
 
 /**
  * The client area's website form (docs/ARCHITECTURE.md, "Website form drafts"): prepare a draft without publishing,
@@ -68,8 +68,9 @@ export class StarterForm {
       }
       const startedAt = await this.d.sites.now();
       await this.active(site);
-      await this.d.store.begin(site.id, site.serviceId, { kind: 'prepare', request: i.request, clientId: i.clientId });
-      return this.ending(site, async () => {
+      const call: Call = { kind: 'prepare', request: i.request, clientId: i.clientId };
+      await this.d.store.begin(site.id, site.serviceId, call);
+      return this.ending(site, call, async () => {
         const now = await i.withFs((fs) => this.d.service.classify(site, fs, { light: true }));
         if (now.kind === 'changed' || (!i.facts && now.kind !== 'starter_unchanged')) {
           throw new StarterError('not_placeholder', i.facts ? 'The site has files that are not the hosting placeholder, and it changed since its starter release' : 'The site is not what its last starter release left');
@@ -142,7 +143,7 @@ export class StarterForm {
       await this.active(site);
       const cur = this.current(await this.d.store.get(site.id), i);
       await this.d.store.begin(site.id, site.serviceId, { kind: 'revise' });
-      return this.ending(site, async () => {
+      return this.ending(site, { kind: 'revise' }, async () => {
         const left = this.d.settings.changes - cur.changesUsed;
         if ('proposalId' in i) {
           const p = cur.proposal;
@@ -301,15 +302,15 @@ export class StarterForm {
   }
 
   /** Runs the work of a call and records how it ended, whatever happens. */
-  private async ending(site: Site, work: () => Promise<Answer>): Promise<Answer> {
+  private async ending(site: Site, call: Call, work: () => Promise<Answer>): Promise<Answer> {
     try {
       const out = await work();
-      await this.d.store.end(site.id, 'ready');
+      await this.d.store.end(site.id, 'ready', call);
       return out;
     } catch (e) {
       // The client's own limits and an outdated page are answers, not failures of the call.
       const answered = e instanceof StarterError && (e.code === 'cap' || e.code === 'draft_changed' || e.code === 'draft_gone');
-      await this.d.store.end(site.id, answered ? 'ready' : 'failed').catch(() => undefined);
+      await this.d.store.end(site.id, answered ? 'ready' : 'failed', call).catch(() => undefined);
       throw e;
     }
   }

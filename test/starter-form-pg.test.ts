@@ -82,6 +82,7 @@ describe('website form drafts (Postgres)', () => {
     expect((await fetch(`${url}menu.html`)).status).toBe(404);
     expect(live).toEqual([]);
     // A new revision shows under the same link, and files it no longer has are gone.
+    await store.begin(site, 9001, { kind: 'revise' });
     expect(await store.save(site, 9001, { ...d, revision: 2 }, new Map([['index.html', Buffer.from('<body>dos</body>')]]), await starter.now())).toBe(true);
     expect(await (await fetch(url)).text()).toContain('dos');
     expect((await fetch(`${url}old.txt`)).status).toBe(404);

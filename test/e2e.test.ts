@@ -1663,6 +1663,7 @@ describe('several sites per hosting service and per connection', () => {
     const before = [...siteFs.files.keys()].sort();
     const waits = vi.spyOn(LayoutSync.prototype, 'fresh');
     let open!: () => void;
+    await layoutIdle();
     layoutGate = new Promise((r) => (open = r));
     let changed = false;
     try {

@@ -488,8 +488,16 @@ export function formSuite(stores: () => Promise<Stores>): void {
     await w.form.publishDraft({ site: w.site, withFs: w.withFs, clientId: CLIENT, draftId: String(c.draft_id), revision: 2 });
     expect(await late(3)).toBe(false);
     expect(await w.form.preview(w.site, CLIENT)).toMatchObject({ exists: false, state: 'ready' });
-    await lost(4);
-    expect(await late(4)).toBe(true); // still the newest call
+    // An older call that ends late says nothing about the running one, and a late change does not get in its way.
+    const now = await w.prepare(4);
+    const old = (await w.store.get(w.site.id))!.draft!;
+    await lost(5);
+    await w.store.end(w.site.id, 'ready', { kind: 'prepare', request: REQ(3), clientId: CLIENT });
+    await w.store.end(w.site.id, 'failed', { kind: 'revise' });
+    expect(await w.store.save(w.site.id, w.serviceId, { ...old, revision: 2 }, files, await w.starter.now())).toBe(false);
+    expect(await w.store.ask(w.site.id, String(now.draft_id), 1, null)).toBeNull();
+    expect(await w.store.get(w.site.id)).toMatchObject({ callKind: 'prepare', callState: 'working', lastRequest: REQ(5) });
+    expect(await late(5)).toBe(true); // still the newest call
   });
 
   it('an accepted text does not bring in a value that was declined', async () => {

@@ -152,7 +152,11 @@ function saysValue(facts: Facts, shown: string[], proposed: { path: string; to: 
     p.path === 'business.description' ? running(String(p.to ?? '')) : p.path === 'items' ? ((p.to as Facts['items'] | null) ?? []).flatMap((x) => [x.name, x.price ?? '', ...running(x.text ?? '')]) : factStrings({ v: p.to }));
   const only = new Set(tokens(values.join(' ')).filter((w) => !already.has(w) && !COMMON.has(w)));
   const [oldClock, newClock] = [clockForms(facts.hours), clockForms((proposed.find((p) => p.path === 'hours')?.to ?? undefined) as Facts['hours'])];
-  return (t) => tokens(t).some((w) => only.has(w)) || clockMentions(t).some((c) => newClock.includes(c) && !oldClock.includes(c));
+  // A phone or price is the same one with other separators, and without its country code.
+  const glued = (x: string) => x.replace(/(?<=\d)[^\p{L}\d]{1,3}(?=\d)/gu, '');
+  const known = factStrings(facts).map((x) => x.replace(/\D/g, ''));
+  const numbers = values.map((x) => x.replace(/\D/g, '')).filter((d) => d.length >= 4 && !known.includes(d)).map((d) => d.slice(-8));
+  return (t) => numbers.some((d) => glued(t).includes(d)) || tokens(t).some((w) => only.has(w)) || clockMentions(t).some((c) => newClock.includes(c) && !oldClock.includes(c));
 }
 
 /** The accepted part of a question, without the texts that say a value the client declined. */
@@ -162,7 +166,14 @@ export function acceptedParts<P extends { path: string; to: unknown }>(r: Render
   const declined = proposed.filter((p) => !isText(p) && !accept.includes(p.path));
   if (!declined.length) return accepted;
   const shown = Object.values(shownTexts(r, facts, given).texts).flatMap((t) => Object.values(t!));
-  const says = saysValue(facts, shown, declined);
+  // What the client accepted may be said, also when a declined value has the same word (the area in an address).
+  let now = facts;
+  try {
+    now = applyChanges(r, facts, given, { texts: [] }, accepted.filter((p) => !isText(p))).facts;
+  } catch {
+    // Not valid together: change() answers that.
+  }
+  const says = saysValue(now, shown, declined);
   return accepted.filter((p) => !isText(p) || !says(String(p.to)));
 }
 

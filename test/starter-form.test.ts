@@ -92,6 +92,23 @@ describe('facts said in the texts', () => {
     }
     expect(kept('Estamos en la casa 17.', [path])).toEqual([path]);
   });
+  it('a declined value is known in its usual spellings, and an accepted one may be said also when a declined one has it', async () => {
+    const r = await loadRenderer();
+    const path = 'texts.es.contact.lead';
+    const kept = (proposed: { path: string; to: unknown }[], accept: string[], to: string) => acceptedParts(r, facts, {}, [...proposed, { path, to }], [...accept, path]).some((p) => p.path === path);
+    const place = [{ path: 'location.area', to: 'Heredia' }, { path: 'location.address', to: '200 metros norte del parque, Heredia' }];
+    expect(kept(place, ['location.area'], 'Muebles en Heredia.')).toBe(true);
+    expect(kept(place, ['location.address'], 'Muebles en Heredia.')).toBe(true);
+    expect(kept(place, [], 'Muebles en Heredia.')).toBe(false);
+    const phones = [{ path: 'contact.phone', to: '+50622223333' }, { path: 'contact.whatsapp', to: '+50622223333' }];
+    for (const text of ['Llame al 2222-3333.', 'Llame al +506 2222 3333.', 'Llame al 22223333.']) {
+      expect(kept(phones, ['contact.phone'], text), text).toBe(true);
+      expect(kept(phones, [], text), text).toBe(false);
+    }
+    const price = [{ path: 'items', to: [{ name: 'Mesa', price: '₡5500' }] }, { path: 'location.area', to: 'Heredia' }];
+    expect(kept(price, ['location.area'], 'Desde ₡5.500.')).toBe(false);
+    expect(kept(price, ['items'], 'Desde ₡5.500.')).toBe(true);
+  });
   it('another template: texts for places it does not have go, so an old fact cannot come back with them', async () => {
     const r = await loadRenderer();
     const has = (t: string) => new Set(r.loadTemplate(t).manifest.slots.map((x) => x.id));

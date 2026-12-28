@@ -57,6 +57,8 @@ describe('facts said in the texts', () => {
     const r = await loadRenderer();
     const v = readRevise(r, facts, { es: { 'about.title': 'Te esperamos' } }, 'x', json({ facts: [{ path: 'business.description', value: 'Muebles para oficina.' }], texts: [{ lang: 'es', slot: 'hero__title', text: 'Un lugar para todos', follows_fact: false }] }));
     expect(v.proposed.map((p) => p.path)).toEqual(['business.description']);
+    const phone = readRevise(r, { ...facts, contact: { phone: '+50622223333' } } as Facts, { es: { 'contact.lead': 'Escríbenos o llame al 2222-3333.' } }, 'mi teléfono es 2222-4444', json({ facts: [{ path: 'contact.phone', value: '+50622224444' }] }));
+    expect(phone.proposed.map((p) => p.path)).toEqual(['contact.phone', 'texts.es.contact.lead']);
     expect(v.changes.texts).toHaveLength(1);
     const w = readRevise(r, facts, {}, 'x', json({ facts: [{ path: 'location.address', value: 'Casa verde para eventos' }], texts: [{ lang: 'es', slot: 'hero__title', text: 'Un lugar para todos', follows_fact: false }] }));
     expect(w.changes.texts).toHaveLength(1);

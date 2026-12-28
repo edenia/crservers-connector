@@ -292,8 +292,8 @@ export function staleTexts(r: Renderer, before: Facts, after: Facts, given: Give
       const t = given[lang]?.[s.id];
       if (typeof t !== 'string' || !t) continue;
       const heading = { heading: s.type === 'heading' };
-      // Only what the new facts made wrong: a text that never passed (staff may write freely) is not about this change.
-      if (checkText(t, indexForKept(t, old, now), lang, heading) && !checkText(t, indexForKept(t, old, old), lang, heading)) out.push({ lang, slot: s.id, text: String(plain[s.id] ?? '') });
+      // Informal Spanish (staff may write freely) is not about this change: it is only checked for 'es'.
+      if (checkText(t, indexForKept(t, old, now), lang === 'es' ? undefined : lang, heading)) out.push({ lang, slot: s.id, text: String(plain[s.id] ?? '') });
     }
   }
   return out;

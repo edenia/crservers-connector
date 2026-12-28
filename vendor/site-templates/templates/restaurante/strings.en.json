@@ -1,6 +1,5 @@
 {
-  "cta_whatsapp": "Book or order on WhatsApp",
-  "cta_contact": "Contact us",
+  "cta_whatsapp": "Message us on WhatsApp",
   "about_eyebrow": "Our kitchen",
   "menu_eyebrow": "Menu",
   "nav_about": "About",
@@ -9,7 +8,7 @@
   "nav_gallery": "Gallery",
   "nav_contact": "Contact",
   "fallback.hero.kicker": "{location.area}, Costa Rica",
-  "fallback.about.title": "Welcome to {business.name}",
+  "fallback.about.title": "Our kitchen",
   "fallback.menu.title": "From the menu",
   "sample.about.title": "Our kitchen",
   "sample.about.body": "Tell visitors what kind of food you serve, who cooks and what makes your place special.",

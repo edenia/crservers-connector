@@ -9,5 +9,7 @@
       {{x:nav}}
       <!--crs:if bilingual--><a class="lang-switch" href="{{u:alt}}" hreflang="{{x:alt_lang_code}}" lang="{{x:alt_lang_code}}">{{x:alt_lang_label}}</a><!--crs:fi-->
     </nav><!--crs:fi-->
+    <!--crs:if contact.whatsapp--><a class="btn header-cta" href="{{u:whatsapp}}">{{> icon-whatsapp}}WhatsApp</a><!--crs:fi-->
+    <!--crs:if !contact.whatsapp--><!--crs:if contact.phone--><a class="btn header-cta" href="{{u:tel}}">{{t:call}}</a><!--crs:fi--><!--crs:if !contact.phone--><!--crs:if contact.email--><a class="btn header-cta" href="{{u:mailto}}">{{t:email}}</a><!--crs:fi--><!--crs:fi--><!--crs:fi-->
   </div>
 </header>

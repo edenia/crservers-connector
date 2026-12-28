@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "template": "general",
+  "languages": [
+    "es"
+  ],
+  "business": {
+    "name": "Electricistas del Norte",
+    "description": "Instalaciones y reparaciones eléctricas para casas y comercios.",
+    "domain": "electricistasdelnorte.example"
+  },
+  "photo": "workshop-window",
+  "brand": {
+    "color": "#ffd400"
+  },
+  "contact": {
+    "whatsapp": "+50600000031",
+    "phone": "+50600000032"
+  },
+  "location": {
+    "area": "Ciudad Quesada"
+  },
+  "hours": [
+    {
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat"
+      ],
+      "open": "07:00",
+      "close": "17:00"
+    }
+  ],
+  "items": [
+    {
+      "name": "Instalaciones nuevas",
+      "text": "Casas, locales y oficinas."
+    },
+    {
+      "name": "Reparaciones",
+      "text": "Cortocircuitos, breakers y tomacorrientes."
+    }
+  ]
+}

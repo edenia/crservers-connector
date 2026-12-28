@@ -1,18 +1,25 @@
 {
-  "_doc": "Hero photo catalog. Each photo lives in shared/photos/<id>/ as hero.jpg, hero.webp, hero-800.jpg, hero-800.webp (1440x810 and 800x450) and og.jpg (1200x630). Templates list the ids they offer in template.json \"photos\" (first = default). keywords (accent-free, lower case) let the wizard and plain substitution pre-select one from the business description; the client confirms. Never a photo of an identifiable business, a recognisable person or a licence plate.",
+  "_doc": "Hero photo catalog. Each photo lives in shared/photos/<id>/ as hero.jpg, hero.webp, hero-800.jpg, hero-800.webp (1440x810 and 800x450) and og.jpg (1200x630). Templates list the ids they offer in template.json \"photos\" (first = default: \"plain\", a cover without a photo, for a business none of the photos fits). keywords (accent-free, lower case) let the wizard and plain substitution pre-select one from the business description; the client confirms. Never a photo of an identifiable business, a recognisable person or a licence plate.",
   "photos": [
+    {
+      "id": "plain",
+      "kind": "plain",
+      "keywords": [],
+      "alt": {
+        "es": "Fondo liso del color del sitio",
+        "en": "Plain background in the site's colour"
+      },
+      "credit": null,
+      "source": "Our own drawing (a flat grey stand-in; the page shows the site's colour and pattern)",
+      "licence": "Ours"
+    },
     {
       "id": "plants-table",
       "kind": "neutral",
       "keywords": [
-        "oficina",
-        "consultorio",
-        "estudio",
         "plantas",
         "vivero",
         "jardin",
-        "office",
-        "studio",
         "plants",
         "garden"
       ],
@@ -28,20 +35,15 @@
       "id": "workshop-bench",
       "kind": "workshop",
       "keywords": [
-        "taller",
         "carpinteria",
         "ebanisteria",
         "muebles",
         "madera",
         "restauracion",
-        "artesania",
-        "reparacion",
-        "workshop",
         "carpentry",
         "furniture",
         "wood",
         "woodworking",
-        "repair",
         "restoration"
       ],
       "alt": {
@@ -56,15 +58,8 @@
       "id": "workshop-window",
       "kind": "workshop",
       "keywords": [
-        "taller",
-        "herramientas",
-        "mecanica",
-        "herreria",
-        "oficio",
-        "workshop",
-        "tools",
-        "mechanic",
-        "trade"
+        "carpinteria",
+        "carpentry"
       ],
       "alt": {
         "es": "Herramientas colgadas junto a la ventana de un taller",
@@ -78,16 +73,9 @@
       "id": "hands-wood",
       "kind": "crafts",
       "keywords": [
-        "artesania",
         "artesano",
-        "hecho a mano",
-        "manualidades",
         "carpintero",
-        "oficio",
-        "crafts",
-        "handmade",
-        "artisan",
-        "maker"
+        "artisan"
       ],
       "alt": {
         "es": "Manos marcando una tabla de madera con un lápiz",
@@ -98,49 +86,16 @@
       "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
     },
     {
-      "id": "desk-lamp",
-      "kind": "office",
-      "keywords": [
-        "abogado",
-        "abogados",
-        "contador",
-        "contabilidad",
-        "consultoria",
-        "asesoria",
-        "notaria",
-        "oficina",
-        "servicios",
-        "lawyer",
-        "accountant",
-        "accounting",
-        "consulting",
-        "office",
-        "services"
-      ],
-      "alt": {
-        "es": "Escritorio de madera con una lámpara junto a una pared blanca",
-        "en": "Wooden desk with a lamp against a white wall"
-      },
-      "credit": null,
-      "source": "Unsplash, photo 3A4XZUopCJA by @lishakov (https://unsplash.com/photos/3A4XZUopCJA)",
-      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
-    },
-    {
       "id": "shop-lamps",
       "kind": "shop",
       "keywords": [
-        "tienda",
         "boutique",
         "regalos",
         "artesanias",
         "decoracion",
-        "productos",
-        "venta",
-        "shop",
-        "store",
         "gifts",
         "decor",
-        "products"
+        "souvenirs"
       ],
       "alt": {
         "es": "Interior de una tienda con lámparas de fibra natural y estantes",
@@ -166,20 +121,16 @@
       "id": "kitchen-vegetables",
       "kind": "food",
       "keywords": [
-        "cocina",
-        "comida",
         "catering",
         "chef",
-        "alimentos",
         "verduras",
         "organico",
-        "panaderia",
-        "kitchen",
-        "food",
-        "cooking",
+        "vegetariano",
+        "vegano",
         "vegetables",
         "organic",
-        "bakery"
+        "vegetarian",
+        "vegan"
       ],
       "alt": {
         "es": "Verduras frescas sobre una tabla de cortar en una cocina",
@@ -197,12 +148,8 @@
         "cafeteria",
         "barista",
         "reposteria",
-        "desayunos",
         "coffee",
-        "cafe",
-        "barista",
-        "pastry",
-        "breakfast"
+        "pastry"
       ],
       "alt": {
         "es": "Taza de café con arte latte sobre una mesa de madera",
@@ -213,34 +160,11 @@
       "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
     },
     {
-      "id": "dining-hall",
-      "kind": "restaurant",
-      "keywords": [
-        "restaurante",
-        "comedor",
-        "almuerzos",
-        "bar",
-        "pub",
-        "restaurant",
-        "dining",
-        "lunch",
-        "bar"
-      ],
-      "alt": {
-        "es": "Mesas de madera en un comedor amplio",
-        "en": "Wooden tables in a spacious dining room"
-      },
-      "credit": null,
-      "source": "Unsplash, photo 0BIvjaQwvQQ by @gor918 (https://unsplash.com/photos/0BIvjaQwvQQ)",
-      "licence": "Unsplash License: free for commercial use, no permission or credit required (https://unsplash.com/license). Not to be sold unaltered or used to build a competing photo service."
-    },
-    {
       "id": "coffee-outdoor",
       "kind": "cafe",
       "keywords": [
         "terraza",
         "cafe",
-        "te",
         "coffee",
         "terrace",
         "tea"
@@ -262,8 +186,6 @@
         "cocina",
         "platos",
         "degustacion",
-        "gourmet",
-        "chef",
         "cuisine",
         "tasting",
         "fine dining"
@@ -284,15 +206,12 @@
         "abogados",
         "bufete",
         "consultoria",
-        "asesoria",
-        "contador",
-        "contabilidad",
-        "empresa",
         "lawyer",
         "law",
         "consulting",
-        "accountant",
-        "business"
+        "abogada",
+        "notaria",
+        "notario"
       ],
       "alt": {
         "es": "Mesa de reuniones junto a ventanales con vista a la ciudad",
@@ -336,9 +255,12 @@
         "therapy",
         "physiotherapy",
         "massage",
-        "spa",
         "clinic",
-        "psychology"
+        "psychology",
+        "clinica",
+        "medico",
+        "medica",
+        "medical"
       ],
       "alt": {
         "es": "Sala de consulta con camilla y luz cálida",
@@ -355,12 +277,7 @@
         "dentista",
         "odontologia",
         "dental",
-        "clinica",
-        "medico",
-        "dentist",
-        "dental",
-        "clinic",
-        "medical"
+        "dentist"
       ],
       "alt": {
         "es": "Consultorio dental luminoso",
@@ -378,7 +295,6 @@
         "arquitectura",
         "diseno",
         "agencia",
-        "coworking",
         "architecture",
         "design",
         "agency"
@@ -415,18 +331,7 @@
     {
       "id": "handmade-soaps",
       "kind": "shop",
-      "keywords": [
-        "jabones",
-        "cosmetica",
-        "natural",
-        "cuidado",
-        "belleza",
-        "soap",
-        "cosmetics",
-        "natural",
-        "skincare",
-        "beauty"
-      ],
+      "keywords": [],
       "alt": {
         "es": "Jabones artesanales en un mostrador de madera",
         "en": "Handmade soaps on a wooden counter"
@@ -449,8 +354,8 @@
         "gifts"
       ],
       "alt": {
-        "es": "Velas de cera de abeja en recipientes de metal",
-        "en": "Beeswax candles in metal containers"
+        "es": "Velas artesanales",
+        "en": "Handmade candles"
       },
       "credit": null,
       "source": "Unsplash, photo vVizq_1y5Jo by Alicia Christin Gerald (@allysphotos) (https://unsplash.com/photos/vVizq_1y5Jo)",
@@ -487,14 +392,16 @@
       "keywords": [
         "playa",
         "mar",
-        "costa",
         "surf",
         "snorkel",
         "beach",
         "sea",
-        "coast",
-        "surf",
-        "snorkel"
+        "pesca",
+        "buceo",
+        "cahuita",
+        "puerto viejo",
+        "caribe",
+        "caribbean"
       ],
       "alt": {
         "es": "Playa tropical con agua turquesa y vegetación",
@@ -508,16 +415,11 @@
       "id": "cabin-trees",
       "kind": "lodging",
       "keywords": [
-        "cabinas",
-        "cabana",
-        "cabin",
         "montana",
-        "bosque",
-        "hospedaje",
-        "cabins",
         "mountain",
-        "forest",
-        "lodge"
+        "lodge",
+        "bosque",
+        "forest"
       ],
       "alt": {
         "es": "Cabaña de madera entre los árboles",
@@ -539,7 +441,6 @@
         "sunrise",
         "sunset",
         "beach",
-        "yoga",
         "retreat"
       ],
       "alt": {
@@ -564,7 +465,23 @@
         "plants",
         "ecotourism",
         "jungle",
-        "rainforest"
+        "rainforest",
+        "bosque",
+        "nuboso",
+        "caminata",
+        "caminar",
+        "sendero",
+        "senderismo",
+        "guia",
+        "aves",
+        "naturalista",
+        "forest",
+        "hike",
+        "hiking",
+        "walk",
+        "guide",
+        "birdwatching",
+        "trail"
       ],
       "alt": {
         "es": "Hojas tropicales de distintos verdes",
@@ -585,7 +502,6 @@
         "aventura",
         "waterfall",
         "river",
-        "tour",
         "adventure"
       ],
       "alt": {

@@ -1,7 +1,6 @@
 {
   "cta_whatsapp": "Message us on WhatsApp",
-  "cta_contact": "Contact us",
-  "about_eyebrow": "About us",
+  "about_eyebrow": "About the business",
   "services_eyebrow": "Services",
   "why_eyebrow": "Why choose us",
   "team_eyebrow": "Team",
@@ -12,7 +11,7 @@
   "nav_visit": "Location",
   "nav_contact": "Contact",
   "fallback.hero.kicker": "{location.area}, Costa Rica",
-  "fallback.about.title": "About {business.name}",
+  "fallback.about.title": "About the business",
   "fallback.services.title": "Our services",
   "sample.about.title": "About us",
   "sample.about.body": "Tell visitors who you are, your experience and who you work with.",

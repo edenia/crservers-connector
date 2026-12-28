@@ -2,9 +2,18 @@
   "name": "turismo",
   "label_es": "Turismo y hospedaje",
   "label_en": "Tourism and lodging",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "design": {
+    "font": "fraunces",
+    "brand": "#0b5a68",
+    "accent": "#e3a34a",
+    "radius": "14px",
+    "radius_button": "999px",
+    "pattern": "radial-gradient(ellipse 55% 60% at 88% 100%, rgb(255 255 255 / 0.06) 99.7%, transparent), radial-gradient(ellipse 65% 38% at 40% 100%, rgb(255 255 255 / 0.05) 99.7%, transparent)"
+  },
   "schema_type": "LocalBusiness",
   "photos": [
+    "plain",
     "beach-tropical",
     "cabin-trees",
     "beach-sunrise",
@@ -130,7 +139,8 @@
       "facts": [
         "business.description",
         "location.area"
-      ]
+      ],
+      "fallback": "{description:lead}"
     },
     {
       "id": "about.title",
@@ -150,7 +160,7 @@
         "business.description",
         "location.area"
       ],
-      "fallback": "{business.description}"
+      "fallback": "{description:rest}"
     },
     {
       "id": "stays.title",

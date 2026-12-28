@@ -2,15 +2,24 @@
   "name": "tienda",
   "label_es": "Tienda o productor",
   "label_en": "Shop or producer",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "design": {
+    "font": "manrope",
+    "brand": "#7a2e52",
+    "accent": "#e08a5b",
+    "radius": "16px",
+    "radius_button": "14px",
+    "pattern": "repeating-linear-gradient(90deg, rgb(255 255 255 / 0.045) 0 3rem, transparent 3rem 6rem)"
+  },
   "schema_type": "Store",
   "photos": [
+    "plain",
     "clay-pots",
     "handmade-soaps",
     "beeswax-candles",
     "market-jars",
-    "shop-lamps",
-    "hands-wood"
+    "hands-wood",
+    "shop-lamps"
   ],
   "sections": [
     {
@@ -55,9 +64,13 @@
         "about--text",
         "about--split"
       ],
+      "needs": [
+        "items"
+      ],
       "needs_any": [
         "contact.whatsapp",
-        "contact.phone"
+        "contact.phone",
+        "contact.email"
       ]
     },
     {
@@ -134,7 +147,8 @@
       "facts": [
         "business.description",
         "location.area"
-      ]
+      ],
+      "fallback": "{description:lead}"
     },
     {
       "id": "about.title",
@@ -154,7 +168,7 @@
         "business.description",
         "location.area"
       ],
-      "fallback": "{business.description}"
+      "fallback": "{description:rest}"
     },
     {
       "id": "products.title",

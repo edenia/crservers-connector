@@ -33,7 +33,19 @@ beforeAll(async () => {
   r = await loadRenderer();
 });
 
-describe('bundled templates (v0.1.6)', () => {
+describe('bundled templates (v0.2.0)', () => {
+  it('a brand color shows on the page in every template', () => {
+    for (const template of r.available()) {
+      const look = (color?: string) => {
+        const files = r.renderSite({ version: 1, template, languages: ['es'], business: { name: 'Prueba' }, contact: { whatsapp: '+50622223333' }, ...(color ? { brand: { color } } : {}) } as Facts, {});
+        return [...files].filter(([path]) => /\.(css|html)$/.test(path)).map(([, content]) => content.toString('utf8')).join('\n');
+      };
+      expect(look('#1f3f6b'), template).not.toBe(look());
+      expect(look('#1f3f6b'), template).not.toBe(look('#7a2e52'));
+    }
+  });
+
+
   it('keeps the page title when only a price changes, not when an item or the description does', () => {
     const facts = JSON.parse(readFileSync(new URL('general-full.json', DIR), 'utf8')) as Facts;
     const texts = JSON.parse(readFileSync(new URL('general-full.slots.json', DIR), 'utf8')) as GivenSlots;
@@ -122,7 +134,7 @@ describe('bundled templates (v0.1.6)', () => {
 
   it('bundles all five templates', () => {
     expect(r.available().sort()).toEqual(['general', 'restaurante', 'servicios', 'tienda', 'turismo']);
-    expect(r.pinned).toMatch(/^v0\.1\.6 \(2b9e382/);
+    expect(r.pinned).toMatch(/^v0\.2\.0 \(aed0ef3/);
   });
 
   it.each(fixtures)('%s: builds draft requests, publishes over the placeholder, re-publishes while unchanged', async (file) => {

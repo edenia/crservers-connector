@@ -2,7 +2,15 @@
   "name": "general",
   "label_es": "General",
   "label_en": "General",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "design": {
+    "font": "fraunces",
+    "brand": "#0f5c4d",
+    "accent": "#e0a526",
+    "radius": "10px",
+    "radius_button": "999px",
+    "pattern": "linear-gradient(115deg, transparent 58%, rgb(255 255 255 / 0.05) 58% 72%, transparent 72% 80%, rgb(255 255 255 / 0.05) 80%)"
+  },
   "schema_type": "LocalBusiness",
   "sections": [
     {
@@ -114,7 +122,8 @@
       "facts": [
         "business.description",
         "location.area"
-      ]
+      ],
+      "fallback": "{description:lead}"
     },
     {
       "id": "about.title",
@@ -133,7 +142,7 @@
         "business.description",
         "location.area"
       ],
-      "fallback": "{business.description}"
+      "fallback": "{description:rest}"
     },
     {
       "id": "offer.title",
@@ -186,13 +195,13 @@
     }
   ],
   "photos": [
-    "plants-table",
+    "plain",
     "workshop-bench",
     "workshop-window",
     "hands-wood",
-    "desk-lamp",
+    "kitchen-vegetables",
     "shop-lamps",
-    "wood-texture",
-    "kitchen-vegetables"
+    "plants-table",
+    "wood-texture"
   ]
 }

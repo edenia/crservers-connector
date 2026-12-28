@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "template": "tienda",
+  "languages": [
+    "es"
+  ],
+  "business": {
+    "name": "La Colmena",
+    "description": "Miel, cera y velas de productores locales."
+  },
+  "contact": {
+    "whatsapp": "+50600000041"
+  },
+  "location": {
+    "area": "Turrialba"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "template": "restaurante",
+  "languages": [
+    "es"
+  ],
+  "business": {
+    "name": "Cafetería Doña Flor",
+    "description": "Café de la zona y repostería casera."
+  },
+  "contact": {
+    "whatsapp": "+50600000041"
+  },
+  "location": {
+    "area": "Tres Ríos"
+  }
+}

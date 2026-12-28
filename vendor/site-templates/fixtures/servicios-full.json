@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "template": "servicios",
+  "languages": [
+    "es",
+    "en"
+  ],
+  "business": {
+    "name": "Clínica Dental Sonrisas del Valle Central",
+    "description": "Odontología general, ortodoncia y limpieza dental para toda la familia. Atendemos con cita, también los sábados por la mañana.",
+    "domain": "sonrisasdelvalle.example"
+  },
+  "photo": "dental-office",
+  "contact": {
+    "whatsapp": "+50600000021",
+    "phone": "+50600000022",
+    "email": "citas@sonrisasdelvalle.example"
+  },
+  "location": {
+    "address": "Del Banco Nacional 100 m norte y 25 m oeste, edificio esquinero, segundo piso",
+    "area": "San Pablo de Heredia"
+  },
+  "hours": [
+    {
+      "days": [
+        "mon",
+        "wed",
+        "fri"
+      ],
+      "open": "08:00",
+      "close": "12:00"
+    },
+    {
+      "days": [
+        "mon",
+        "wed",
+        "fri"
+      ],
+      "open": "13:00",
+      "close": "18:00"
+    },
+    {
+      "days": [
+        "tue",
+        "thu"
+      ],
+      "open": "10:00",
+      "close": "19:00"
+    },
+    {
+      "days": [
+        "sat"
+      ],
+      "open": "08:00",
+      "close": "12:00"
+    }
+  ],
+  "social": [
+    {
+      "network": "facebook",
+      "url": "https://www.facebook.com/example"
+    },
+    {
+      "network": "instagram",
+      "url": "https://www.instagram.com/example"
+    }
+  ],
+  "items": [
+    {
+      "name": "Limpieza dental",
+      "text": "Limpieza y revisión completa.",
+      "price": "₡25 000"
+    },
+    {
+      "name": "Ortodoncia",
+      "text": "Valoración, colocación y controles mensuales."
+    },
+    {
+      "name": "Odontopediatría",
+      "text": "Primera cita y controles para niños."
+    },
+    {
+      "name": "Blanqueamiento",
+      "text": "En el consultorio, en una sola visita.",
+      "price": "desde ₡90 000"
+    }
+  ]
+}

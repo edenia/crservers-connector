@@ -128,7 +128,7 @@ Every Presencia Digital service can get a one-page starter site right after paym
   "registration": { "account_id": 123, "domain": "example.com", "kind": "main", "protected_dirs": [], "site_setup": "v1.…" } }
 ```
 
-`action` is `publish` (the default), `check`, or one of the chat-intake helpers `suggest` and `parse` (below). `check` publishes nothing and makes no draft: it answers `{ok: true, state}` with `state` one of `placeholder` (the wizard may publish), `starter_unchanged` (template change and facts edit allowed; also `release_id`, `release_number`, `url`, `template`, `draft`, `languages`, `photo`), `changed` (the site is the source of truth: wizard and edits hidden) or `unknown` (the connector has no deploy user for the site yet, or can't list it: send `check` again with `site_setup`). `frozen: true` is added for a suspended service. `client_id` is accepted and not used.
+`action` is `publish` (the default), `check`, or one of the chat-intake helpers `suggest` and `parse` (below). `check` publishes nothing and makes no draft: it answers `{ok: true, state}` with `state` one of `placeholder` (the wizard may publish), `starter_unchanged` (template change and facts edit allowed; also `release_id`, `release_number`, `url`, `template`, `draft`, `languages`, `photo`), `changed` (the site is the source of truth: wizard and edits hidden) or `unknown` (the connector has no deploy user for the site yet, or can't list it: send `check` again with `site_setup`). `frozen: true` is added for a suspended service. `client_id` is used only by the website form drafts (below), whose actions are `prepare`, `revise`, `preview` and `publish_draft`.
 
 `registration` is one `ClientAreaSite` entry of the consent exchange (its `account_id`, when sent, must be `service_id`) and carries what that exchange carries today: the domain, its layout and, the first time, the deploy user sealed the same way as in the code exchange (node host, user, password; see "Automatic site setup"). The site's domain always comes from the registration, never from the facts. Answer: `{ok: true, release_id, release_number, draft: "ai" | "plain", url, languages}`, or `{ok: false, error, detail}` with `error` one of `not_placeholder` (409), `bad_facts` (400), `registration_failed` (502), `publish_failed` (502), `site_frozen` (409), `busy` (409, another starter publish for the service is running), `replay` (409), `bad_request` (400). Expect up to about 25 seconds: the draft (20 s at most) plus the upload.
 
@@ -176,6 +176,28 @@ The client area collects the facts in a scripted, chat-style conversation: our q
 - **Budget:** each call is reserved at its worst case in the same ledger as drafts (rows of kind `suggest` / `parse`), so the monthly limit and its alert cover both. A per-service cap (`STARTER_AI_HELPER_MAX_CALLS` and `STARTER_AI_HELPER_MAX_USD`, all time; no defaults, so helpers stay off until set) answers `outcome: "service_cap"`. Helper calls never use up the service's one draft. A refused request (HTTP error) costs nothing; a timeout (`STARTER_AI_HELPER_TIMEOUT_MS`) counts at its worst case.
 - **Switches:** `STARTER_AI_HELPERS=off` stops only the helpers; `STARTER_AI_DRAFTS=off` stops drafts and helpers. Off answers `outcome: "off"`.
 - **Logs** (`starter_helper` lines): service id, action, provider, model, tokens, cost and outcome; never the answer or the result.
+
+### Website form drafts
+
+The client area's form can prepare a site without publishing it, show it, change it by message and then publish exactly what was shown (`src/starter/wizard.ts`, `wizardstore.ts`, `revise.ts`, `choose.ts`). Same endpoint, signature and `registration`. Off (`not_available`) until `STARTER_DRAFT_CHANGES`, the number of changes included, is set; it has no default.
+
+| Action | Body | Answer |
+|---|---|---|
+| `prepare` | `request` (16 hex characters, new for each try), `facts`, `choose` (`template`, `photo`: what we pick); or `start: "live"` instead of facts | The draft: `draft_id`, `revision`, `request`, `preview_url`, `preview_expires_at`, `draft_expires_at`, `facts`, `languages`, `draft` (`ai`, `plain`, `live`), `design_updated`, `changes_left`, `hidden_sections` (always empty for now) |
+| `revise` | `draft_id`, `revision`, `lang`, and `message` (1,000 characters at most), or `proposal_id` with `accept` (paths; `[]` = none) | `outcome`: `changed` (the draft, `changed`, `reply`), `confirm` (`proposal_id`, `proposed: [{path, from, to}]`, `reply`; nothing changed yet) or `nothing` (`reply`) |
+| `preview` | nothing else | `exists`, `state` (`working`, `ready`, `failed`), `failed_action`, `last_request`, and the draft with its open question. Reads the database only |
+| `publish_draft` | `draft_id`, `revision` | As `publish` |
+
+Errors besides those of `publish`: `draft_gone` (410), `draft_changed` (409, a newer revision exists), `cap` (409, no changes or budget left; the draft can still be published), `prepare_failed` (502), `not_available` (409).
+
+- **Nothing is written to the site before `publish_draft`.** `prepare` reads it for the same check as `publish`. `publish_draft` makes that check again, also refuses when the site's starter release is not the one the draft was made on, makes no AI call and writes the stored files. The same call again returns the first answer.
+- **One draft per site.** A `prepare` replaces it, under a new id, only once the new one is ready. The same `request` again never starts a second one. One call at a time per service (`busy`, the lock of `publish`); a call found working while nobody holds that lock was cut off, and counts as failed.
+- **`start: "live"`** makes the draft from the facts and texts of the last starter publish, without AI, on a site unchanged since then. `design_updated` says that today's templates no longer make the same pages.
+- **A change by message** is one AI call that fills a fixed JSON form: slot texts, template, photo, colour and facts. There is no field for HTML. Texts pass the draft's sanitizer and "nothing invented" check, where the owner's message counts as a source. Facts are never changed directly: they come back as a question with the old and new value, and a phone, email or social link must also appear in the message. Written texts that say the old fact are part of the question; when they are not accepted, they go back to plain wording. `changed` is written by the connector from what was applied, not by the model.
+- **What the AI provider gets for a change:** the message, the shown texts, and the facts, address, hours, social links and prices included; not the phone, WhatsApp or email on file, only which of them exist. The message is never stored or logged.
+- **Budget:** rows of kind `prepare` and `revise` with their round, in the same ledger and monthly limit. Their per-service cap (`STARTER_DRAFT_MAX_CALLS`, `STARTER_DRAFT_MAX_USD`, all time, no defaults) is separate from the helpers' cap and from the one draft of `publish`. Without AI budget, `prepare` gives a plain draft. Corrections of facts and changes that did not work don't lower `changes_left`; a new `prepare` doesn't reset it, a publish does.
+- **Another client:** a draft keeps the `client_id` it was made for. A call with a different one gets `exists: false` or `draft_gone`. Termination and owner change delete the draft, its files and its preview links' target.
+- **Preview:** the link of the assistants' drafts (`/p/…`), with the banner at the top of the page. It shows the draft's newest revision, and never falls back to the live site.
 
 ## Tokens
 
@@ -309,6 +331,7 @@ Either way the server applies the rules of `import_from_url`: media only, first 
 | Undo history | Last 5 releases per site |
 | Site guide | 16 KB, UTF-8 text |
 | Starter site request | 64 KB body; one starter publish per service at a time |
+| Website form drafts | One per site; the included changes, AI calls and cost per service from configuration; message 1,000 characters |
 | Starter AI draft | One per service (and one staff draft); worst-case cost per draft and monthly limit from configuration; 20 s |
 
 ## Data retention
@@ -328,6 +351,7 @@ A daily job deletes what's past its period (`src/db/cleanup.ts`). The public pri
 | Approval requests | 90 days after the decision or expiry |
 | Support records (`support_events`: tool, result, error message, reference id, site, hosting service, OAuth client, app name; also refused connections with the reason and domain) | 30 days |
 | Starter sites (`starter_sites`: the facts the client confirmed, the slot texts, the files and hashes of the last starter publish) | While the service lives; deleted when it is terminated or changes owner. The facts and texts are public on the site anyway |
+| Website form drafts (`starter_previews`, `starter_preview_files`: facts, texts, page files, an open question; never the client's messages) | Until published, at most 7 days after the last change; deleted when the service is terminated or changes owner. After a publish, its result stays up to 7 days |
 | Starter AI drafts (`starter_drafts`: service, provider, model, tokens, cost, outcome; the texts and facts) | The cost row stays (one draft per service); texts and facts are cleared when the service is terminated or changes owner |
 | Messages sent to support from the chat (`feedback`: the message text, its kind and topic, site, hosting service, OAuth client, app name, reference of the last failed call, draft file counts, ticket number) | 12 months. The support ticket it opens lives in the client area under its own rules |
 | Request logs (stdout) | Not collected by a central log system: they stay in the container log files on the node, rotated by the kubelet, and are lost when the pod is removed. (The cluster's Loki holds only another workload's logs.) IP addresses are anonymized and the lines carry no account, site or service ids (a failed tool call carries only its random reference id), so they hold no personal data. Exceptions: lifecycle-event, site-setup and starter-site lines carry the hosting service id |

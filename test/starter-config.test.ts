@@ -34,6 +34,13 @@ describe('starter settings', () => {
     }
   });
 
+  it('website form drafts have no default number of changes, and a typo there leaves the rest on', () => {
+    expect(loadConfig(BASE)).toMatchObject({ STARTER_DRAFT_CHANGES: 0, STARTER_DRAFT_MAX_CALLS: 0, STARTER_DRAFT_MAX_USD: 0 });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(loadConfig({ ...BASE, STARTER_DRAFT_CHANGES: 'five', STARTER_DRAFT_MAX_CALLS: '30' })).toMatchObject({ STARTER_AI_DRAFTS: 'on', STARTER_AI_HELPERS: 'on', STARTER_DRAFT_CHANGES: 0, STARTER_DRAFT_MAX_CALLS: 30 });
+    expect(String(err.mock.calls[0])).toContain('STARTER_DRAFT_CHANGES');
+  });
+
   it('chat helpers need the draft settings plus their own per-service cap, and have their own switch', async () => {
     const { helpersOffReason } = await import('../src/starter/setup.js');
     const draftReady = { ...BASE, STARTER_AI_KEY: 'k', STARTER_AI_MODEL: 'm', STARTER_AI_PRICE_INPUT_PER_MTOK: '2', STARTER_AI_PRICE_OUTPUT_PER_MTOK: '10', STARTER_AI_MAX_USD_PER_DRAFT: '0.5', STARTER_AI_MONTHLY_USD: '10' };

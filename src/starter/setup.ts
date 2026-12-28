@@ -7,6 +7,8 @@ import { StarterDrafter, type BudgetAlert, type DraftSettings } from './draft.js
 import { StarterHelpers, type HelperSettings } from './helpers.js';
 import { makeProvider } from './providers.js';
 import { PgStarterStore, pgServiceLock, StarterSiteService, type StarterDeps } from './site.js';
+import { StarterForm } from './wizard.js';
+import { PgFormStore } from './wizardstore.js';
 import { DEFAULT_TEMPLATES_DIR, loadRenderer, type Renderer } from './templates.js';
 
 /** Why drafts are off from configuration alone, or null when everything they need is set. No budget values live in the code. */
@@ -77,7 +79,7 @@ export function budgetAlert(support?: Pick<SupportLog, 'record'>): BudgetAlert {
   };
 }
 
-export async function createStarter(d: { cfg: Config; pool: Pool; core: DeployCore; support?: SupportLog; audit?: StarterDeps['audit'] }): Promise<{ renderer: Renderer; service: StarterSiteService; deps: StarterDeps; helpers: StarterHelpers }> {
+export async function createStarter(d: { cfg: Config; pool: Pool; core: DeployCore; support?: SupportLog; audit?: StarterDeps['audit']; formLink?: (siteId: string, draftId: string) => Promise<{ url: string; expiresAt: Date }> }): Promise<{ renderer: Renderer; service: StarterSiteService; deps: StarterDeps; helpers: StarterHelpers; form?: StarterForm }> {
   const renderer = await loadRenderer(d.cfg.STARTER_TEMPLATES_DIR || DEFAULT_TEMPLATES_DIR);
   renderer.available(); // a bundle that can't even list its templates fails here, where only starter sites are turned off
   const ledger = new PgDraftLedger(d.pool);
@@ -85,5 +87,14 @@ export async function createStarter(d: { cfg: Config; pool: Pool; core: DeployCo
   const drafter = new StarterDrafter({ renderer, ledger, provider, settings: draftSettings(d.cfg), alert: budgetAlert(d.support) });
   const helpers = new StarterHelpers({ renderer, ledger, provider, settings: helperSettings(d.cfg), alert: budgetAlert(d.support) });
   const deps: StarterDeps = { renderer, core: d.core, drafter, ledger, store: new PgStarterStore(d.pool), lock: pgServiceLock(d.cfg.DATABASE_URL, d.pool), ...(d.audit ? { audit: d.audit } : {}) };
-  return { renderer, service: new StarterSiteService(deps), deps, helpers };
+  const service = new StarterSiteService(deps);
+  // Needs a number of included changes: without it the form's drafts stay off (no default on purpose).
+  const form = d.formLink && d.cfg.STARTER_DRAFT_CHANGES > 0
+    ? new StarterForm({
+        renderer, service, drafter, ledger, provider, ai: draftSettings(d.cfg), store: new PgFormStore(d.pool), sites: deps.store, lock: deps.lock, link: d.formLink,
+        settings: { changes: d.cfg.STARTER_DRAFT_CHANGES, maxCalls: d.cfg.STARTER_DRAFT_MAX_CALLS, maxUsd: d.cfg.STARTER_DRAFT_MAX_USD },
+        releasedAt: async (siteId, id) => (await d.core.listReleases(siteId)).find((r) => r.id === id)?.createdAt, alert: budgetAlert(d.support),
+      })
+    : undefined;
+  return { renderer, service, deps, helpers, ...(form ? { form } : {}) };
 }

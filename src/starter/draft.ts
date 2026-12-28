@@ -1,4 +1,4 @@
-import type { DraftLedger, DraftOutcome } from './budget.js';
+import type { DraftLedger, DraftOutcome, HelperKind } from './budget.js';
 import { buildRequest, factsForDraft, shownSlots, type DraftRequest } from './prompt.js';
 import { ProviderError, type DraftProvider } from './providers.js';
 import { stripMarkup } from './sanitize.js';
@@ -22,7 +22,15 @@ export interface DraftSettings {
   priceOutPerMTok: number;
 }
 
-export type DraftSkip = 'off' | 'no_key' | 'used' | 'over_cap' | 'monthly_limit' | 'no_slots';
+/** A draft of the website form: its own cap per service instead of "one draft", texts kept with the draft, languages asked together. */
+export interface FormCall {
+  kind: Extract<HelperKind, 'prepare' | 'revise'>;
+  round: number;
+  maxCalls: number;
+  maxUsd: number;
+}
+
+export type DraftSkip = 'off' | 'no_key' | 'used' | 'service_cap' | 'over_cap' | 'monthly_limit' | 'no_slots';
 
 export interface DraftResult {
   /** Texts to give the renderer (empty: plain substitution). */
@@ -36,7 +44,7 @@ export interface DraftResult {
 }
 
 export interface Drafter {
-  draft(input: { serviceId: number; staff: boolean; tpl: Template; facts: Facts }): Promise<DraftResult>;
+  draft(input: { serviceId: number; staff: boolean; tpl: Template; facts: Facts; form?: FormCall }): Promise<DraftResult>;
 }
 
 export type BudgetAlert = (e: { spentUsd: number; limitUsd: number; level: 'warn' | 'stop' }) => void;
@@ -57,7 +65,7 @@ export class StarterDrafter implements Drafter {
     private readonly d: { renderer: Renderer; ledger: DraftLedger; provider: DraftProvider | null; settings: DraftSettings; alert?: BudgetAlert },
   ) {}
 
-  async draft({ serviceId, staff, tpl, facts }: { serviceId: number; staff: boolean; tpl: Template; facts: Facts }): Promise<DraftResult> {
+  async draft({ serviceId, staff, tpl, facts, form }: { serviceId: number; staff: boolean; tpl: Template; facts: Facts; form?: FormCall }): Promise<DraftResult> {
     const s = this.d.settings;
     const none = (outcome: DraftSkip): DraftResult => {
       log({ service_id: serviceId, staff, outcome });
@@ -72,13 +80,14 @@ export class StarterDrafter implements Drafter {
     const reserved = worstCaseUsd(reqs, s);
     if (reserved > s.maxUsdPerDraft) return none('over_cap');
 
-    const claim = await this.d.ledger.claim({ serviceId, staff, provider: provider.name, model: provider.model, reservedUsd: reserved, monthlyLimitUsd: s.monthlyUsd });
+    const claimed = { serviceId, provider: provider.name, model: provider.model, reservedUsd: reserved, monthlyLimitUsd: s.monthlyUsd };
+    const claim = form ? await this.d.ledger.claimHelper({ ...claimed, ...form }) : await this.d.ledger.claim({ ...claimed, staff });
     if (!claim.ok) {
       if (claim.reason === 'monthly_limit') {
         this.d.alert?.({ spentUsd: claim.spent, limitUsd: s.monthlyUsd, level: 'stop' });
         return none('monthly_limit');
       }
-      return none('used');
+      return none(claim.reason);
     }
 
     const ctrl = new AbortController();
@@ -91,9 +100,8 @@ export class StarterDrafter implements Drafter {
     const errors: string[] = [];
     let rejected = 0;
     try {
-      // One language at a time: the second can't start after the time is up, and a failure in one keeps the other.
-      for (const req of reqs) {
-        if (ctrl.signal.aborted) break; // out of time: the next language is never sent (and costs nothing)
+      // A failure in one language keeps the other.
+      const ask = async (req: DraftRequest): Promise<void> => {
         try {
           const res = await provider.call(req, s.maxOutputTokens, ctrl.signal);
           inTok += res.inputTokens;
@@ -116,9 +124,10 @@ export class StarterDrafter implements Drafter {
             unknownCost += worstCaseUsd([req], s);
             errors.push('internal');
           }
-          if (ctrl.signal.aborted) break;
         }
-      }
+      };
+      if (form) await Promise.all(reqs.map(ask)); // someone is waiting for the preview
+      else for (const req of reqs) if (!ctrl.signal.aborted) await ask(req); // out of time: the next one is never sent (and costs nothing)
     } finally {
       clearTimeout(timer);
     }
@@ -127,7 +136,7 @@ export class StarterDrafter implements Drafter {
     const costUsd = round6((inTok * s.priceInPerMTok + outTok * s.priceOutPerMTok) / 1e6 + unknownCost);
     const langsDone = Object.keys(given).length;
     const outcome: DraftOutcome = langsDone === 0 ? 'failed' : langsDone < facts.languages.length || rejected > 0 ? 'partial' : 'ai';
-    await this.d.ledger.finish(claim.id, { outcome, costUsd, inputTokens: inTok, outputTokens: outTok, slots: langsDone ? given : null, facts: langsDone ? { ...facts, ...(photo ? { photo } : {}) } : null });
+    await this.d.ledger.finish(claim.id, { outcome, costUsd, inputTokens: inTok, outputTokens: outTok, slots: langsDone && !form ? given : null, facts: langsDone && !form ? { ...facts, ...(photo ? { photo } : {}) } : null });
     // A draft that failed without costing anything (provider down, key refused) doesn't use up the service's draft.
     if (outcome === 'failed' && costUsd === 0) await this.d.ledger.release(claim.id);
     log({ service_id: serviceId, staff, provider: provider.name, model: provider.model, input_tokens: inTok, output_tokens: outTok, cost_usd: costUsd, outcome, rejected, ...(errors.length ? { errors } : {}) });

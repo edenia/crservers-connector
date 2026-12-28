@@ -5,8 +5,10 @@ import type { SupportLog } from '../db/support.js';
 import type { SiteFs } from '../deploy/sitefs.js';
 import type { SiteKind, SiteRepo } from '../sites.js';
 import { HELPER_INPUT_MAX, type StarterHelpers } from './helpers.js';
+import { MESSAGE_MAX } from './revise.js';
 import { checkFacts, StarterError, type StarterSiteService } from './site.js';
 import type { Renderer } from './templates.js';
+import type { StarterForm, WithFs } from './wizard.js';
 
 /**
  * POST /client-area/starter-site: the client area's "Cree su sitio web" wizard asks the connector to publish the
@@ -19,6 +21,8 @@ import type { Renderer } from './templates.js';
  * parse:   { lang, field: "hours" | "address", text } → { ok: true, hours? | location?, outcome }
  *   outcome "ai" when a field came back; otherwise null/absent fields and the reason (off, service_cap, monthly_limit,
  *   rejected, failed): the client area continues without the helper.
+ * prepare, revise, preview, publish_draft: the website form's unpublished drafts (wizard.ts; docs/ARCHITECTURE.md,
+ *   "Website form drafts"); `not_available` when they are not switched on.
  * check: { ok: true, state: "placeholder" | "starter_unchanged" | "changed" | "unknown", frozen?, and for
  *          starter_unchanged release_id, release_number, url, template, draft, languages, photo? }. No draft, no publish.
  *   registration carries what the consent exchange carries today: the domain, its layout, and (first time) the
@@ -37,13 +41,16 @@ export interface StarterEndpointDeps {
   support?: Pick<SupportLog, 'record'>;
   /** Chat-intake helpers (spec decision 19); without them suggest/parse answer 404. */
   helpers?: StarterHelpers;
+  /** The website form's drafts; without them prepare, revise, preview and publish_draft answer not_available. */
+  form?: StarterForm;
 }
 
 /** Body size limit: facts (a few KB) plus the sealed deploy user. */
 export const STARTER_BODY_LIMIT = '64kb';
 
 const KINDS: SiteKind[] = ['main', 'secondary', 'subdomain'];
-const STATUS: Record<string, number> = { not_placeholder: 409, bad_facts: 400, site_frozen: 409, busy: 409, publish_failed: 502, registration_failed: 502 };
+const STATUS: Record<string, number> = { not_placeholder: 409, bad_facts: 400, site_frozen: 409, busy: 409, publish_failed: 502, registration_failed: 502, draft_gone: 410, draft_changed: 409, cap: 409, not_available: 409, prepare_failed: 502 };
+const FORM_ACTIONS = ['prepare', 'revise', 'preview', 'publish_draft'];
 
 export function starterSiteEndpoint(d: StarterEndpointDeps) {
   return async (req: Request, res: Response): Promise<void> => {
@@ -62,9 +69,9 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
       (reg.site_setup !== undefined && typeof reg.site_setup !== 'string') ||
       // registration is one ClientAreaSite entry of the consent exchange: its account_id is the service.
       (reg.account_id !== undefined && Number(reg.account_id) !== serviceId) ||
-      !['publish', 'check', 'suggest', 'parse'].includes(String(action))
+      !['publish', 'check', 'suggest', 'parse', ...FORM_ACTIONS].includes(String(action))
     ) {
-      return void res.status(400).json({ ok: false, error: 'bad_request', detail: 'service_id, registration.domain (and registration.account_id = service_id when sent) are required; action is publish, check, suggest or parse' });
+      return void res.status(400).json({ ok: false, error: 'bad_request', detail: 'service_id, registration.domain (and registration.account_id = service_id when sent) are required; action is publish, check, suggest, parse, prepare, revise, preview or publish_draft' });
     }
     const fresh = await d.pool.query('INSERT INTO client_area_events (nonce, service_id, event) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [j.nonce, serviceId, 'starter_site']);
     if (fresh.rowCount === 0) return void res.status(409).json({ ok: false, error: 'replay' });
@@ -96,8 +103,17 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
       res.status(STATUS[code] ?? 500).json({ ok: false, error: code, detail });
     };
 
+    const formAction = FORM_ACTIONS.includes(String(action));
+    const clientId = Number.isInteger(j.client_id) && Number(j.client_id) > 0 ? Number(j.client_id) : undefined;
+    const lang = j.lang === 'en' ? 'en' : 'es';
+    if (formAction) {
+      if (!d.form) return fail('not_available', 'Website form drafts are not switched on here');
+      const wrong = formProblem(String(action), j);
+      if (wrong) return void res.status(400).json({ ok: false, error: 'bad_request', detail: wrong });
+    }
+
     let facts;
-    if (action === 'publish') {
+    if (action === 'publish' || (action === 'prepare' && j.start !== 'live')) {
       try {
         facts = checkFacts(d.renderer, j.facts, domain);
       } catch (e) {
@@ -118,12 +134,38 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
       }
     }
     const site = await d.sites.byAccount(serviceId, domain);
+    if (!site && action === 'preview') return void res.json({ ok: true, exists: false, state: 'ready' });
     if (!site && action === 'check') return void res.json({ ok: true, state: 'unknown' });
     if (!site) return fail('registration_failed', 'No deploy user registered for this site; send registration.site_setup');
     if (kind) {
       await d.sites.setLayout(site.id, kind, dirs as string[]);
       site.kind = kind;
       site.protectedDirs = dirs as string[];
+    }
+
+    if (formAction) {
+      const form = d.form!;
+      const withFs: WithFs = (fn) => withSiteFs(d, site.id, fn);
+      const draftId = String(j.draft_id);
+      const revision = Number(j.revision);
+      const who = clientId === undefined ? {} : { clientId };
+      try {
+        let answer: Record<string, unknown>;
+        if (action === 'preview') answer = await form.preview(site, clientId);
+        else if (action === 'prepare') answer = await form.prepare({ site, withFs, ...who, request: String(j.request), ...(facts ? { facts } : {}), choose: Array.isArray(j.choose) ? j.choose.map(String) : [] });
+        else if (action === 'revise') answer = await form.revise({ site, ...who, draftId, revision, lang, ...(j.proposal_id === undefined ? { message: String(j.message) } : { proposalId: String(j.proposal_id), accept: (j.accept as unknown[]).map(String) }) });
+        else {
+          answer = (await form.publishDraft({ site, withFs, ...who, draftId, revision })).answer;
+          d.support?.record({ kind: 'starter_site', ok: true, serviceId, siteIds: [site.id] });
+        }
+        // Never the facts, the texts or the message.
+        if (action !== 'preview') log({ service_id: serviceId, ok: true, action, ...(answer.outcome ? { outcome: answer.outcome } : {}), ...(answer.revision ? { revision: answer.revision } : {}), ...(answer.draft ? { draft: answer.draft } : {}) });
+        return void res.json(answer);
+      } catch (e) {
+        if (e instanceof StarterError) return fail(e.code, e.detail, [site.id]);
+        console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_form_error', service_id: serviceId, action, error: (((e as Error).cause as Error | undefined) ?? (e as Error)).message.slice(0, 200) }));
+        return fail(action === 'publish_draft' ? 'publish_failed' : 'prepare_failed', 'Unexpected error; nothing on the live site changed because of it', [site.id]);
+      }
     }
 
     if (action === 'check') {
@@ -157,6 +199,20 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
       return fail('publish_failed', 'Unexpected error while publishing', [site.id]);
     }
   };
+}
+
+/** What is missing or wrong in a website-form call, or null. */
+function formProblem(action: string, j: Record<string, unknown>): string | null {
+  if (action === 'preview') return null;
+  if (action === 'prepare') {
+    if (typeof j.request !== 'string' || !/^[0-9a-f]{16}$/.test(j.request)) return 'prepare needs request: 16 lowercase hex characters';
+    if (j.start !== undefined && j.start !== 'live') return 'start is "live" or left out';
+    return j.choose === undefined || (Array.isArray(j.choose) && j.choose.every((c) => c === 'template' || c === 'photo')) ? null : 'choose lists template and photo';
+  }
+  if (typeof j.draft_id !== 'string' || !Number.isInteger(j.revision)) return `${action} needs draft_id and revision`;
+  if (action === 'publish_draft') return null;
+  if (j.proposal_id !== undefined) return typeof j.proposal_id === 'string' && Array.isArray(j.accept) && j.message === undefined ? null : 'an answer needs proposal_id and accept (a list), and no message';
+  return typeof j.message === 'string' && j.message.trim() && [...j.message].length <= MESSAGE_MAX ? null : `revise needs a message of at most ${MESSAGE_MAX} characters`;
 }
 
 const log = (o: Record<string, unknown>) => console.log(JSON.stringify({ t: new Date().toISOString(), event: 'starter_site', ...o }));

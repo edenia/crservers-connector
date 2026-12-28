@@ -41,6 +41,8 @@ export async function cleanup(pool: Pool): Promise<CleanupCounts> {
       await run('upload_links', `DELETE FROM upload_links WHERE expires_at < now()`);
       // Expired drafts (their staged files and preview links go with them).
       await run('drafts', `DELETE FROM drafts WHERE expires_at < now()`);
+      // Drafts of the website form: 7 days after their last change (src/starter/wizardstore.ts).
+      await run('starter_previews', `DELETE FROM starter_previews WHERE expires_at < now()`);
       // Tokens: expired ones are dead weight.
       await run('tokens_expired', `DELETE FROM tokens WHERE expires_at < now() - interval '1 day'`);
       // Revoked connections, 90 days after revocation, with everything that points at them.

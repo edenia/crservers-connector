@@ -41,13 +41,30 @@ export interface DraftLedger {
   monthSpend(): Promise<number>;
   get(serviceId: number, staff: boolean): Promise<StoredDraft | null>;
   /**
-   * A helper call (chat intake): reserved under the same lock as drafts, refused past the monthly limit or past the
-   * service's helper cap (calls and dollars, all time). Never counts as the service's draft.
+   * A capped call: reserved under the same lock as drafts, refused past the monthly limit or past the service's cap
+   * (calls and dollars, all time) for its group: the chat-intake helpers, or the website form's drafts. Neither
+   * uses up the other's cap, and neither counts as the service's one draft.
    */
-  claimHelper(input: { serviceId: number; kind: HelperKind; provider: string; model: string; reservedUsd: number; monthlyLimitUsd: number; maxCalls: number; maxUsd: number }): Promise<HelperClaim>;
+  claimHelper(input: HelperClaimInput): Promise<HelperClaim>;
 }
 
-export type HelperKind = 'suggest' | 'parse';
+export type HelperKind = 'suggest' | 'parse' | 'prepare' | 'revise';
+
+export interface HelperClaimInput {
+  serviceId: number;
+  kind: HelperKind;
+  provider: string;
+  model: string;
+  reservedUsd: number;
+  monthlyLimitUsd: number;
+  maxCalls: number;
+  maxUsd: number;
+  /** The draft revision a prepare or revise call works on. */
+  round?: number;
+}
+
+/** The kinds that share a cap with `kind`. */
+const capGroup = (kind: HelperKind): HelperKind[] => (kind === 'suggest' || kind === 'parse' ? ['suggest', 'parse'] : ['prepare', 'revise']);
 
 export type HelperClaim = { ok: true; id: string; spentBefore: number } | { ok: false; reason: 'monthly_limit'; spent: number } | { ok: false; reason: 'service_cap' };
 
@@ -86,14 +103,14 @@ export class PgDraftLedger implements DraftLedger {
     }
   }
 
-  async claimHelper(i: { serviceId: number; kind: HelperKind; provider: string; model: string; reservedUsd: number; monthlyLimitUsd: number; maxCalls: number; maxUsd: number }): Promise<HelperClaim> {
+  async claimHelper(i: HelperClaimInput): Promise<HelperClaim> {
     const c = await this.pool.connect();
     try {
       await c.query('BEGIN');
       await c.query('SELECT pg_advisory_xact_lock(727004)');
       await c.query(`UPDATE starter_drafts SET outcome = 'failed', cost_usd = reserved_usd, finished_at = now() WHERE outcome = 'pending' AND created_at < now() - interval '10 minutes'`);
       // Released rows (an owner change) no longer count toward the service's cap; the month still counts them.
-      const used = (await c.query(`SELECT count(*)::int AS n, COALESCE(sum(COALESCE(cost_usd, reserved_usd)), 0) AS usd FROM starter_drafts WHERE service_id = $1 AND kind <> 'draft' AND released_at IS NULL`, [i.serviceId])).rows[0];
+      const used = (await c.query(`SELECT count(*)::int AS n, COALESCE(sum(COALESCE(cost_usd, reserved_usd)), 0) AS usd FROM starter_drafts WHERE service_id = $1 AND kind = ANY($2) AND released_at IS NULL`, [i.serviceId, capGroup(i.kind)])).rows[0];
       if (used.n >= i.maxCalls || Number(used.usd) + i.reservedUsd > i.maxUsd) {
         await c.query('ROLLBACK');
         return { ok: false, reason: 'service_cap' };
@@ -104,7 +121,7 @@ export class PgDraftLedger implements DraftLedger {
         return { ok: false, reason: 'monthly_limit', spent };
       }
       const id = randomUUID();
-      await c.query('INSERT INTO starter_drafts (id, service_id, staff, provider, model, reserved_usd, kind) VALUES ($1, $2, false, $3, $4, $5, $6)', [id, i.serviceId, i.provider, i.model, i.reservedUsd, i.kind]);
+      await c.query('INSERT INTO starter_drafts (id, service_id, staff, provider, model, reserved_usd, kind, round) VALUES ($1, $2, false, $3, $4, $5, $6, $7)', [id, i.serviceId, i.provider, i.model, i.reservedUsd, i.kind, i.round ?? null]);
       await c.query('COMMIT');
       return { ok: true, id, spentBefore: spent };
     } catch (e) {
@@ -158,8 +175,8 @@ export class MemoryDraftLedger implements DraftLedger {
     return { ok: true, id, spentBefore: spent };
   }
 
-  async claimHelper(i: { serviceId: number; kind: HelperKind; provider: string; model: string; reservedUsd: number; monthlyLimitUsd: number; maxCalls: number; maxUsd: number }): Promise<HelperClaim> {
-    const mine = [...this.rows.values()].filter((r) => r.serviceId === i.serviceId && r.kind && !r.released);
+  async claimHelper(i: HelperClaimInput): Promise<HelperClaim> {
+    const mine = [...this.rows.values()].filter((r) => r.serviceId === i.serviceId && r.kind && capGroup(i.kind).includes(r.kind) && !r.released);
     const usd = mine.reduce((s, r) => s + (r.finish ? r.finish.costUsd : r.reservedUsd), 0);
     if (mine.length >= i.maxCalls || usd + i.reservedUsd > i.maxUsd) return { ok: false, reason: 'service_cap' };
     const spent = this.spend();

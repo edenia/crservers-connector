@@ -1,0 +1,347 @@
+import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { expect, it } from 'vitest';
+import { DeployCore } from '../../../src/deploy/core.js';
+import { MemorySiteFs } from '../../../src/deploy/sitefs.js';
+import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../../../src/deploy/stores.js';
+import type { Site } from '../../../src/sites.js';
+import type { DraftLedger } from '../../../src/starter/budget.js';
+import { StarterDrafter } from '../../../src/starter/draft.js';
+import type { DraftRequest } from '../../../src/starter/prompt.js';
+import { StarterSiteService, type ServiceLock, type StarterStore } from '../../../src/starter/site.js';
+import { loadRenderer, type Facts, type Renderer } from '../../../src/starter/templates.js';
+import { StarterForm, type WithFs } from '../../../src/starter/wizard.js';
+import type { FormStore } from '../../../src/starter/wizardstore.js';
+import { fullSkeletonFiles } from '../skeleton.js';
+
+/** The website form's drafts, run twice: with the in-memory stores and (in CI) on Postgres. */
+
+export const DOMAIN = 'tallerlosrobles.example';
+export const facts = JSON.parse(readFileSync(new URL('../../../vendor/site-templates/fixtures/general-full.json', import.meta.url), 'utf8')) as Facts;
+export const REQ = (n: number) => n.toString(16).padStart(16, '0');
+
+export interface Stores {
+  store: FormStore;
+  starter: StarterStore;
+  ledger: DraftLedger;
+  lock: ServiceLock;
+  /** Terminate or owner change of a service. */
+  forget: (serviceId: number) => Promise<void>;
+  addSite: (site: Site) => Promise<void>;
+  link: (siteId: string, draftId: string) => Promise<{ url: string; expiresAt: Date }>;
+}
+
+type Answers = (req: DraftRequest) => unknown;
+
+/** A stand-in for the AI: picks a template, writes every slot, and answers a message with `revise`. */
+function provider(seen: DraftRequest[], revise: { json: unknown }, during: { run?: () => Promise<void> }): { name: 'openai'; model: string; call: (r: DraftRequest) => Promise<{ json: unknown; inputTokens: number; outputTokens: number }> } {
+  const answer: Answers = (r) => {
+    const props = r.schema.properties as Record<string, { enum?: string[] }>;
+    if ('not_done' in props) return { texts: [], template: '', photo: '', color: '', facts: [], hours_changed: false, hours: [], social_changed: false, social: [], items_changed: false, items: [], items_second: [], not_done: '', ...(revise.json as object) };
+    if ('template' in props) return { template: 'servicios' };
+    const texts = Object.fromEntries([...r.keys].map(([k, s]) => [k, r.lang === 'es' ? `Texto escrito para ${s.id.split('.')[0]}` : `Written text for ${s.id.split('.')[0]}`]));
+    return { ...texts, ...(r.wantItems ? { items: facts.items!.map(() => ({ name: 'Item', text: 'text' })) } : {}), ...(r.photoIds.length ? { photo: r.photoIds[1] } : {}) };
+  };
+  return {
+    name: 'openai', model: 'test-model',
+    call: async (r) => {
+      seen.push(r);
+      await during.run?.();
+      return { json: answer(r), inputTokens: 100, outputTokens: 50 };
+    },
+  };
+}
+
+let service = 7000;
+
+export function formSuite(stores: () => Promise<Stores>): void {
+  let r: Renderer | undefined;
+  async function world(o: { ai?: boolean; changes?: number; maxCalls?: number } = {}) {
+    r ??= await loadRenderer();
+    const s = await stores();
+    const serviceId = service++;
+    const site = { id: randomUUID(), serviceId, domain: DOMAIN, status: 'active', kind: 'main', protectedDirs: [] } as unknown as Site;
+    await s.addSite(site);
+    const seen: DraftRequest[] = [];
+    const say = { json: {} as unknown };
+    const during: { run?: () => Promise<void> } = {};
+    const p = o.ai === false ? null : provider(seen, say, during);
+    const ai = { enabled: true, maxOutputTokens: 1000, maxUsdPerDraft: 0.5, monthlyUsd: 10_000, timeoutMs: 2000, priceInPerMTok: 1, priceOutPerMTok: 5 };
+    const core = new DeployCore({ drafts: new MemoryDraftStore(), releases: new MemoryReleaseStore(), blobs: new MemoryBlobStore() });
+    const drafter = new StarterDrafter({ renderer: r, ledger: s.ledger, provider: p, settings: ai });
+    const svc = new StarterSiteService({ renderer: r, core, drafter, ledger: s.ledger, store: s.starter, lock: s.lock });
+    const fs = new MemorySiteFs(fullSkeletonFiles(DOMAIN));
+    let opened = 0;
+    const withFs: WithFs = (fn) => {
+      opened++;
+      return fn(fs);
+    };
+    const form = new StarterForm({
+      renderer: r, service: svc, drafter, ledger: s.ledger, provider: p, ai, store: s.store, sites: s.starter, lock: s.lock, link: s.link,
+      settings: { changes: o.changes ?? 3, maxCalls: o.maxCalls ?? 50, maxUsd: 5 },
+      releasedAt: async (siteId, id) => (await core.listReleases(siteId)).find((x) => x.id === id)?.createdAt,
+    });
+    const prepare = (n: number, more: Partial<Parameters<StarterForm['prepare']>[0]> = {}) => form.prepare({ site, withFs, request: REQ(n), facts, choose: ['template', 'photo'], ...more });
+    const revise = (d: Record<string, unknown>, json: unknown, message = 'cambie el título') => {
+      say.json = json;
+      return form.revise({ site, draftId: String(d.draft_id), revision: Number(d.revision), lang: 'es', message });
+    };
+    const accept = (d: Record<string, unknown>, paths: string[]) => form.revise({ site, draftId: String(d.draft_id), revision: Number(d.revision), lang: 'es', proposalId: String(d.proposal_id), accept: paths });
+    const page = async (d: Record<string, unknown>, path = 'index.html') => (await s.store.files(site.id, String(d.draft_id))).get(path)?.toString('utf8') ?? '';
+    return { ...s, r, site, serviceId, seen, during, fs, form, svc, core, prepare, revise, accept, page, withFs, opened: () => opened };
+  }
+
+  it('prepares a draft with a chosen template and cover, publishes nothing, and shows it again after a reload', async () => {
+    const w = await world();
+    const before = [...w.fs.files.keys()].sort();
+    const d = await w.prepare(1);
+    expect(d).toMatchObject({ ok: true, revision: 1, request: REQ(1), draft: 'ai', languages: ['es', 'en'], changes_left: 3, hidden_sections: [], design_updated: false });
+    expect((d.facts as Facts).template).toBe('servicios');
+    expect((d.facts as Facts).photo).toBe(w.r.loadTemplate('servicios').photos[1]!.id);
+    expect(await w.page(d)).toContain('Texto escrito para hero');
+    expect([...w.fs.files.keys()].sort()).toEqual(before);
+    const opened = w.opened();
+    const p = await w.form.preview(w.site);
+    expect(p).toMatchObject({ exists: true, state: 'ready', draft_id: d.draft_id, request: REQ(1), last_request: REQ(1), revision: 1, changes_left: 3 });
+    expect(p.preview_url).toBeTruthy();
+    expect(w.opened()).toBe(opened); // no site access
+  });
+
+  it('the same request again gives the same draft and makes no second AI call', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const calls = w.seen.length;
+    expect(await w.prepare(1)).toMatchObject({ draft_id: d.draft_id, revision: 1 });
+    expect(w.seen.length).toBe(calls);
+  });
+
+  it('without AI: a plain draft in one language, template and cover by the words used, and no changes by message', async () => {
+    const w = await world({ ai: false });
+    const d = await w.prepare(1, { facts: { ...facts, business: { name: 'Soda Ejemplo', description: 'Casados y desayunos.' } } });
+    expect(d).toMatchObject({ draft: 'plain', languages: ['es'] });
+    expect((d.facts as Facts).template).toBe('restaurante');
+    expect(await w.revise(d, {})).toMatchObject({ ok: true, outcome: 'nothing', revision: 1, changes_left: 3 });
+  });
+
+  it('a failed prepare keeps the earlier draft usable; a new one replaces it under a new id', async () => {
+    const w = await world();
+    const first = await w.prepare(1);
+    w.fs.put('menu.html', 'mío');
+    await expect(w.prepare(2)).rejects.toMatchObject({ code: 'not_placeholder' });
+    expect(await w.form.preview(w.site)).toMatchObject({ exists: true, state: 'failed', failed_action: 'prepare', draft_id: first.draft_id, request: REQ(1), last_request: REQ(2) });
+    await expect(w.prepare(2)).rejects.toMatchObject({ code: 'prepare_failed' });
+    w.fs.files.delete('menu.html');
+    const third = await w.prepare(3);
+    expect(third.draft_id).not.toBe(first.draft_id);
+    expect(await w.form.preview(w.site)).toMatchObject({ state: 'ready', draft_id: third.draft_id, request: REQ(3) });
+    await expect(w.revise(first, {})).rejects.toMatchObject({ code: 'draft_gone' });
+  });
+
+  it('answers working while a prepare runs, and failed when it was cut off', async () => {
+    const w = await world();
+    let during: Record<string, unknown> | undefined;
+    w.during.run = async () => void (during ??= await w.form.preview(w.site));
+    await w.prepare(1);
+    expect(during).toMatchObject({ exists: false, state: 'working', last_request: REQ(1) });
+    expect(during!.preview_url).toBeUndefined();
+    await w.store.begin(w.site.id, w.serviceId, { kind: 'prepare', request: REQ(2) }); // as a restart leaves it: working, nobody holds the lock
+    expect(await w.form.preview(w.site)).toMatchObject({ exists: true, state: 'failed', failed_action: 'prepare', request: REQ(1), last_request: REQ(2) });
+  });
+
+  it('changes texts, cover and colour at once, and counts one change', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const c = await w.revise(d, { texts: [{ lang: 'es', slot: 'hero__title', text: 'Muebles con historia', follows_fact: false }, { lang: 'en', slot: 'hero__title', text: 'Furniture with history', follows_fact: false }], photo: w.r.loadTemplate('servicios').photos[0]!.id, color: '#1F3F6B' });
+    expect(c).toMatchObject({ outcome: 'changed', revision: 2, changes_left: 2, changed: ['la foto de portada', 'el color', 'el título de la portada'] });
+    expect(c.reply).toBe('Listo. Cambié la foto de portada, el color y el título de la portada.');
+    expect(await w.page(c)).toContain('Muebles con historia');
+    expect(await w.page(c, 'en/index.html')).toContain('Furniture with history');
+    expect((c.facts as Facts).brand?.color).toBe('#1f3f6b');
+    await expect(w.revise(d, {})).rejects.toMatchObject({ code: 'draft_changed' });
+  });
+
+  it('refuses invented facts, informal Spanish and markup, but takes what the owner says in the message', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const t = (text: string) => ({ texts: [{ lang: 'es', slot: 'hero__lead', text, follows_fact: false }] });
+    expect(await w.revise(d, t('Más de 25 años de experiencia.'))).toMatchObject({ outcome: 'nothing', revision: 1, changes_left: 3 });
+    expect(await w.revise(d, t('Contáctanos hoy.'))).toMatchObject({ outcome: 'nothing' });
+    const c = await w.revise(d, t('Tenemos <b>parqueo</b> para 10 carros.'), 'ponga que tenemos parqueo para 10 carros');
+    expect(c).toMatchObject({ outcome: 'changed', revision: 2 });
+    expect(await w.page(c)).toContain('Tenemos parqueo para 10 carros.');
+  });
+
+  it('proposes facts, applies only the accepted ones and does not count them as a change', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const items = facts.items!.map((x, i) => (i === 0 ? { ...x, price: '₡20 000' } : { price: '', ...x }));
+    const q = await w.revise(d, { facts: [{ path: 'contact.phone', value: '+50622223333' }], items_changed: true, items }, 'mi teléfono es 2222-3333 y la restauración vale 20 000');
+    expect(q).toMatchObject({ outcome: 'confirm', revision: 1, changes_left: 3 });
+    expect((q.proposed as { path: string }[]).map((p) => p.path)).toEqual(['contact.phone', 'items']);
+    expect((q.proposed as { from: unknown; to: unknown }[])[0]).toMatchObject({ from: '+50600000011', to: '+50622223333' });
+    expect((q.proposed as { to: unknown[] }[])[1]!.to).toHaveLength(3);
+    expect(await w.form.preview(w.site)).toMatchObject({ revision: 1, proposal_id: q.proposal_id, proposed: q.proposed });
+    const calls = w.seen.length;
+    const c = await w.accept(q, ['contact.phone']);
+    expect(c).toMatchObject({ outcome: 'changed', revision: 2, changes_left: 3, changed: ['el teléfono'] });
+    expect(w.seen.length).toBe(calls);
+    expect((c.facts as Facts).contact?.phone).toBe('+50622223333');
+    expect((c.facts as Facts).items![0]!.price).toBeUndefined();
+    await expect(w.accept({ ...c, proposal_id: q.proposal_id }, [])).rejects.toMatchObject({ code: 'draft_changed' });
+  });
+
+  it('refuses a phone, email or link that is not in the message', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const c = await w.revise(d, { facts: [{ path: 'contact.phone', value: '+50622223334' }, { path: 'contact.email', value: 'otro@example.com' }], social_changed: true, social: [{ network: 'instagram', url: 'https://www.instagram.com/otro' }] }, 'mi teléfono es 2222-3333');
+    expect(c).toMatchObject({ outcome: 'nothing', revision: 1 });
+    expect(await w.revise(d, { social_changed: true, social: [...facts.social!, { network: 'facebook', url: 'https://www.facebook.com/losrobles' }] }, 'agregue mi facebook: losrobles')).toMatchObject({ outcome: 'confirm' });
+  });
+
+  it('the rest of the message waits with the question; accept: [] still applies it', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const q = await w.revise(d, { facts: [{ path: 'location.address', value: 'Frente al parque' }], color: '#7a2e52' }, 'estamos frente al parque, y use color vino');
+    expect(q).toMatchObject({ outcome: 'confirm', changes_left: 3 });
+    const c = await w.accept(q, []);
+    expect(c).toMatchObject({ outcome: 'changed', changes_left: 2, changed: ['el color'] });
+    expect((c.facts as Facts).location).toEqual(facts.location);
+    const q2 = await w.revise(c, { facts: [{ path: 'location.address', value: 'Frente al parque' }] }, 'estamos frente al parque');
+    const c2 = await w.accept(q2, ['location.address']);
+    expect((c2.facts as Facts).location).toEqual({ address: 'Frente al parque', area: 'Santa Ana' }); // the map point was the old address's
+    expect(await w.accept({ ...(await w.revise(c2, { facts: [{ path: 'contact.email', value: '' }] }, 'quite el correo')) }, [])).toMatchObject({ outcome: 'nothing', revision: 3 });
+  });
+
+  it('a text that says an old fact is part of the question', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const t = await w.revise(d, { texts: [{ lang: 'es', slot: 'about__title', text: 'Un taller en Santa Ana', follows_fact: false }] });
+    const q = await w.revise(t, { facts: [{ path: 'location.area', value: 'Escazú' }, { path: 'business.description', value: 'Reparamos muebles.' }] }, 'nos pasamos a Escazú; reparamos muebles');
+    expect((q.proposed as { path: string }[]).map((p) => p.path)).toContain('texts.es.about.title');
+    const c = await w.accept(q, ['location.area', 'business.description']); // the text is not accepted, but it would be wrong
+    expect(await w.page(c)).not.toContain('Un taller en Santa Ana');
+    expect(c.changed).toContain('los textos sobre el negocio');
+  });
+
+  it('stops at the included changes; corrections of facts and publishing still work', async () => {
+    const w = await world({ changes: 1 });
+    const d = await w.prepare(1);
+    const c = await w.revise(d, { color: '#1f3f6b' });
+    expect(c.changes_left).toBe(0);
+    await expect(w.revise(c, { color: '#7a2e52' })).rejects.toMatchObject({ code: 'cap' });
+    expect(await w.form.preview(w.site)).toMatchObject({ state: 'ready', revision: 2, changes_left: 0 });
+    const q = await w.revise(c, { facts: [{ path: 'contact.phone', value: '+50622223333' }], color: '#7a2e52' }, 'teléfono 2222 3333, y otro color');
+    const c2 = await w.accept(q, ['contact.phone']);
+    expect(c2).toMatchObject({ outcome: 'changed', changed: ['el teléfono'], changes_left: 0 });
+    expect(await w.prepare(2)).toMatchObject({ changes_left: 0 }); // starting over gives no new changes
+  });
+
+  it('the cap on AI calls stops messages and leaves a plain prepare; the chat helpers keep their own cap', async () => {
+    const w = await world({ maxCalls: 2 });
+    const d = await w.prepare(1); // one call for the template, one claim for the texts
+    expect(d.draft).toBe('ai');
+    await expect(w.revise(d, { color: '#1f3f6b' })).rejects.toMatchObject({ code: 'cap' });
+    expect(await w.prepare(2)).toMatchObject({ draft: 'plain' });
+    const helper = { serviceId: w.serviceId, kind: 'parse' as const, provider: 'x', model: 'm', reservedUsd: 0.01, monthlyLimitUsd: 10_000, maxCalls: 1, maxUsd: 1 };
+    expect((await w.ledger.claimHelper(helper)).ok).toBe(true);
+    expect((await w.ledger.claimHelper(helper)).ok).toBe(false);
+    expect((await w.ledger.claim({ serviceId: w.serviceId, staff: false, provider: 'x', model: 'm', reservedUsd: 0.01, monthlyLimitUsd: 10_000 })).ok).toBe(true); // nor the one draft
+  });
+
+  it('another template without new texts does not say that they were written again', async () => {
+    const w = await world({ maxCalls: 3 }); // template, texts and this message: nothing left to write new texts
+    const c = await w.revise(await w.prepare(1), { template: 'tienda' }, 'hágalo como una tienda');
+    expect((c.facts as Facts).template).toBe('tienda');
+    expect(c.reply).toBe('Listo. Cambié el diseño.');
+  });
+
+  it('another template: the texts are written again and texts asked for in the message win', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const c = await w.revise(d, { template: 'tienda', texts: [{ lang: 'es', slot: 'hero__title', text: 'Nuestra tienda', follows_fact: false }] }, 'hágalo como una tienda');
+    expect((c.facts as Facts).template).toBe('tienda');
+    expect(c.reply).toContain('los textos se escribieron de nuevo');
+    expect(await w.page(c)).toContain('Nuestra tienda');
+    expect(await w.page(c)).toContain('Texto escrito para products');
+  });
+
+  it('publishes exactly the previewed files, once; a repeated call gets the first answer', async () => {
+    const w = await world();
+    const d = await w.revise(await w.prepare(1), { color: '#1f3f6b' });
+    const files = await w.store.files(w.site.id, String(d.draft_id));
+    const calls = w.seen.length;
+    await expect(w.form.publishDraft({ site: w.site, withFs: w.withFs, draftId: String(d.draft_id), revision: 1 })).rejects.toMatchObject({ code: 'draft_changed' });
+    const { answer } = await w.form.publishDraft({ site: w.site, withFs: w.withFs, draftId: String(d.draft_id), revision: 2 });
+    expect(answer).toMatchObject({ ok: true, release_number: 1, draft: 'ai', url: `https://${DOMAIN}/`, languages: ['es', 'en'] });
+    expect(w.seen.length).toBe(calls);
+    for (const [p, b] of files) expect((await w.fs.read(p)).equals(b), p).toBe(true);
+    expect((await w.svc.classify(w.site, w.fs)).kind).toBe('starter_unchanged');
+    expect((await w.form.publishDraft({ site: w.site, withFs: w.withFs, draftId: String(d.draft_id), revision: 2 })).answer).toEqual(answer);
+    expect(await w.core.listReleases(w.site.id)).toHaveLength(1);
+    expect(await w.form.preview(w.site)).toMatchObject({ exists: false, state: 'ready' });
+  });
+
+  it('refuses to publish over anything that changed on the site since the draft was made', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const go = () => w.form.publishDraft({ site: w.site, withFs: w.withFs, draftId: String(d.draft_id), revision: 1 });
+    w.fs.put('menu.html', 'mío');
+    await expect(go()).rejects.toMatchObject({ code: 'not_placeholder' });
+    w.fs.files.delete('menu.html');
+    await w.svc.publish({ site: w.site, fs: w.fs, facts }); // the old form published meanwhile
+    await expect(go()).rejects.toMatchObject({ code: 'not_placeholder' });
+    expect(await w.form.preview(w.site)).toMatchObject({ exists: true, draft_id: d.draft_id });
+  });
+
+  it('start live: a draft from the published facts and texts, without AI, the same as the live pages', async () => {
+    const w = await world();
+    const live = () => w.form.prepare({ site: w.site, withFs: w.withFs, request: REQ(9), choose: [] });
+    await expect(live()).rejects.toMatchObject({ code: 'not_placeholder' });
+    const d = await w.prepare(1);
+    await w.form.publishDraft({ site: w.site, withFs: w.withFs, draftId: String(d.draft_id), revision: 1 });
+    const calls = w.seen.length;
+    const l = await w.form.prepare({ site: w.site, withFs: w.withFs, request: REQ(10), choose: [] });
+    expect(l).toMatchObject({ draft: 'live', revision: 1, design_updated: false, changes_left: 3, facts: d.facts });
+    expect(w.seen.length).toBe(calls);
+    for (const [p, b] of await w.store.files(w.site.id, String(l.draft_id))) expect((await w.fs.read(p)).equals(b), p).toBe(true);
+    const c = await w.revise(l, { color: '#1f3f6b' });
+    expect((await w.form.publishDraft({ site: w.site, withFs: w.withFs, draftId: String(l.draft_id), revision: Number(c.revision) })).answer).toMatchObject({ release_number: 2 });
+  });
+
+  it('start live says when the templates changed since the publish', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    await w.form.publishDraft({ site: w.site, withFs: w.withFs, draftId: String(d.draft_id), revision: 1 });
+    const st = (await w.starter.get(w.site.id))!;
+    const css = Object.keys(st.files).find((p) => p.endsWith('site.css'))!;
+    w.fs.put(css, 'older design');
+    const { sha256 } = await import('../../../src/deploy/core.js');
+    await w.starter.put({ ...st, listing: undefined, files: { ...st.files, [css]: sha256(Buffer.from('older design')) } }, await w.starter.now());
+    expect(await w.form.prepare({ site: w.site, withFs: w.withFs, request: REQ(3), choose: [] })).toMatchObject({ draft: 'live', design_updated: true });
+  });
+
+  it('a draft made for one client is not shown to, changed or published by another', async () => {
+    const w = await world();
+    const d = await w.prepare(1, { clientId: 45 });
+    expect(await w.form.preview(w.site, 45)).toMatchObject({ exists: true });
+    expect(await w.form.preview(w.site, 46)).toEqual({ ok: true, exists: false, state: 'ready' });
+    await expect(w.form.revise({ site: w.site, clientId: 46, draftId: String(d.draft_id), revision: 1, lang: 'es', message: 'x' })).rejects.toMatchObject({ code: 'draft_gone' });
+    await expect(w.form.publishDraft({ site: w.site, withFs: w.withFs, clientId: 46, draftId: String(d.draft_id), revision: 1 })).rejects.toMatchObject({ code: 'draft_gone' });
+  });
+
+  it('a terminate or owner change while a prepare runs leaves no draft behind', async () => {
+    const w = await world();
+    w.during.run = async () => {
+      w.during.run = undefined;
+      await new Promise((ok) => setTimeout(ok, 5));
+      await w.forget(w.serviceId);
+    };
+    await expect(w.prepare(1)).rejects.toMatchObject({ code: 'site_frozen' });
+    expect(await w.form.preview(w.site)).toMatchObject({ exists: false });
+  });
+
+  it('is not available without a number of included changes', async () => {
+    const w = await world({ changes: 0 });
+    await expect(w.prepare(1)).rejects.toMatchObject({ code: 'not_available' });
+  });
+}

@@ -240,6 +240,15 @@ describe('POST /client-area/starter-site', () => {
     expect(await withSiteFs(slow, 's', async () => 2)).toBe(2);
   });
 
+  it('website form drafts: not_available here (not switched on), whatever the call', async () => {
+    const reg = { account_id: 70, domain: DOMAIN, site_setup: setup() };
+    for (const action of ['prepare', 'revise', 'preview', 'publish_draft']) {
+      const res = await call({ service_id: 70, action, facts, registration: reg });
+      expect(res.status).toBe(409);
+      expect(res.json).toMatchObject({ ok: false, error: 'not_available' });
+    }
+  });
+
   it('refuses a missing domain or service', async () => {
     expect((await call({ facts, registration: {} })).status).toBe(400);
     expect((await call({ service_id: -1, facts, registration: { domain: DOMAIN } })).status).toBe(400);

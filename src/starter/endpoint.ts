@@ -120,7 +120,8 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     const site = await d.sites.byAccount(serviceId, domain);
     if (!site && action === 'check') return void res.json({ ok: true, state: 'unknown' });
     if (!site) return fail('registration_failed', 'No deploy user registered for this site; send registration.site_setup');
-    if (kind) {
+    // Without protected_dirs the caller doesn't know the layout: the stored one stays, and is not marked as confirmed.
+    if (kind && reg.protected_dirs !== undefined) {
       await d.sites.setLayout(site.id, kind, dirs as string[]);
       site.kind = kind;
       site.protectedDirs = dirs as string[];

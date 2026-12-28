@@ -483,6 +483,8 @@ const MIGRATIONS: { id: string; sql: string }[] = [
       );
       ALTER TABLE preview_links ALTER COLUMN draft_id DROP NOT NULL;
       ALTER TABLE preview_links ADD COLUMN starter_draft_id uuid;
+      -- The language of the page the link was made for.
+      ALTER TABLE preview_links ADD COLUMN lang text;
       ALTER TABLE preview_links ADD CONSTRAINT preview_links_one_draft CHECK (num_nonnulls(draft_id, starter_draft_id) = 1);
       ALTER TABLE starter_drafts DROP CONSTRAINT starter_drafts_kind_check;
       ALTER TABLE starter_drafts ADD CONSTRAINT starter_drafts_kind_check CHECK (kind IN ('draft', 'suggest', 'parse', 'prepare', 'revise'));

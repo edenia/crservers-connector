@@ -105,7 +105,7 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
 
     const formAction = FORM_ACTIONS.includes(String(action));
     const clientId = Number(j.client_id);
-    const lang = j.lang === 'en' ? 'en' : 'es';
+    const pageLang = j.lang === 'en' || j.lang === 'es' ? j.lang : undefined;
     if (formAction) {
       if (!d.form) return fail('not_available', 'Website form drafts are not switched on here');
       const wrong = formProblem(String(action), j);
@@ -151,9 +151,9 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
       const revision = Number(j.revision);
       try {
         let answer: Record<string, unknown>;
-        if (action === 'preview') answer = await form.preview(site, clientId);
-        else if (action === 'prepare') answer = await form.prepare({ site, withFs, clientId, request: String(j.request), ...(facts ? { facts } : {}), choose: Array.isArray(j.choose) ? j.choose.map(String) : [] });
-        else if (action === 'revise') answer = await form.revise({ site, clientId, draftId, revision, lang, ...(j.proposal_id === undefined ? { message: String(j.message) } : { proposalId: String(j.proposal_id), accept: (j.accept as unknown[]).map(String) }) });
+        if (action === 'preview') answer = await form.preview(site, clientId, pageLang);
+        else if (action === 'prepare') answer = await form.prepare({ site, withFs, clientId, request: String(j.request), ...(facts ? { facts } : {}), choose: Array.isArray(j.choose) ? j.choose.map(String) : [], ...(pageLang ? { lang: pageLang } : {}) });
+        else if (action === 'revise') answer = await form.revise({ site, clientId, draftId, revision, lang: pageLang ?? 'es', ...(j.proposal_id === undefined ? { message: String(j.message) } : { proposalId: String(j.proposal_id), accept: (j.accept as unknown[]).map(String) }) });
         else {
           answer = await form.publishDraft({ site, withFs, clientId, draftId, revision });
           d.support?.record({ kind: 'starter_site', ok: true, serviceId, siteIds: [site.id] });

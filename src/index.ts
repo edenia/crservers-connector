@@ -43,7 +43,7 @@ const provider = new ConnectorOAuthProvider({
 });
 
 const core = new DeployCore({ drafts: new PgDraftStore(pool), releases: new PgReleaseStore(pool), blobs: new PgBlobStore(pool) });
-const preview = new PreviewService(pool, sites, cfg.PUBLIC_URL);
+const preview = new PreviewService(pool, sites, cfg.PUBLIC_URL, undefined, cfg.CLIENT_AREA_URL);
 const audit = new AuditLog(pool);
 const openFs = async (siteId: string) => {
   const from = performance.now();
@@ -63,7 +63,7 @@ const stopFeedbackRetry = scheduleFeedbackRetry(feedback);
 const mcp = { core, sites, preview, approvals, uploads, audit, openFs, appName, layout, support, feedback };
 
 // Starter sites must never keep AI Connect from starting: a broken bundle turns only the starter endpoint off.
-const starter = await createStarter({ cfg, pool, core, support, audit, formLink: (siteId, draftId) => preview.createFormLink(siteId, draftId) }).catch((e: Error) => {
+const starter = await createStarter({ cfg, pool, core, support, audit, formLink: (siteId, draftId, lang) => preview.createFormLink(siteId, draftId, lang) }).catch((e: Error) => {
   console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_disabled', error: e.message.slice(0, 200) }));
   return null;
 });

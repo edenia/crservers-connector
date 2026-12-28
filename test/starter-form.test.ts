@@ -42,6 +42,25 @@ describe('facts said in the texts', () => {
     const v = readRevise(r, f, { es: { 'contact.lead': 'Abrimos hasta las 3.' } }, 'cerramos a las 5', json({ hours_changed: true, hours: [{ days: [...week], open: '08:00', close: '17:00' }] }));
     expect(v.proposed.map((p) => p.path)).toEqual(['hours', 'texts.es.contact.lead']);
   });
+  it('an hour counts only where a text gives a time', async () => {
+    const r = await loadRenderer();
+    const hours = (open: string, close: string) => [{ days: [...week], open, close }];
+    const g = { ...facts, hours: hours('09:00', '17:00') } as Facts;
+    const text = (t: string) => readRevise(r, g, {}, 'cambie el texto', json({ texts: [{ lang: 'es', slot: 'contact__lead', text: t, follows_fact: false }] })).changes.texts.length;
+    for (const t of ['Abrimos a las 9.', 'Atendemos de 9 a 5.', 'Abierto de 9 a.m. a 5 p.m.']) expect(text(t), t).toBe(1);
+    for (const t of ['Con 9 años de experiencia.', 'Abrimos a las 8.']) expect(text(t), t).toBe(0);
+    const later = (t: string) => readRevise(r, g, { es: { 'contact.lead': t } }, 'cerramos a las 6', json({ hours_changed: true, hours: hours('09:00', '18:00') })).proposed.map((p) => p.path);
+    expect(later('Tenemos 5 habitaciones.')).toEqual(['hours']);
+    expect(later('Atendemos de 9 a 5.')).toEqual(['hours', 'texts.es.contact.lead']);
+  });
+  it('an unrelated text does not wait for the answer because of an ordinary word, and informal staff texts are left alone', async () => {
+    const r = await loadRenderer();
+    const v = readRevise(r, facts, { es: { 'about.title': 'Te esperamos' } }, 'x', json({ facts: [{ path: 'business.description', value: 'Muebles para oficina.' }], texts: [{ lang: 'es', slot: 'hero__title', text: 'Un lugar para todos', follows_fact: false }] }));
+    expect(v.proposed.map((p) => p.path)).toEqual(['business.description']);
+    expect(v.changes.texts).toHaveLength(1);
+    const w = readRevise(r, facts, {}, 'x', json({ facts: [{ path: 'location.address', value: 'Casa verde para eventos' }], texts: [{ lang: 'es', slot: 'hero__title', text: 'Un lugar para todos', follows_fact: false }] }));
+    expect(w.changes.texts).toHaveLength(1);
+  });
   it('does not ask about a list that is the same, in whatever order the database gives its keys', async () => {
     const social = [{ url: 'https://www.facebook.com/ejemplo', network: 'facebook' }];
     expect(readRevise(await loadRenderer(), { ...facts, social } as Facts, {}, 'x', json({ social_changed: true, social })).proposed).toEqual([]);

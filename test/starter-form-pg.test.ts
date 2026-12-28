@@ -32,11 +32,11 @@ beforeAll(async () => {
   const app = express();
   app.use('/p', (req, res, next) => void preview.handle(req, res).catch(next));
   server = app.listen(0);
-  const sites = { byId: async (id: string) => (await pool.query('SELECT id, domain, status FROM sites WHERE id = $1', [id])).rows[0] } as unknown as SiteRepo;
+  const sites = { byId: async (id: string) => (await pool.query('SELECT id, service_id AS "serviceId", domain, status FROM sites WHERE id = $1', [id])).rows[0] } as unknown as SiteRepo;
   preview = new PreviewService(pool, sites, `http://127.0.0.1:${(server.address() as AddressInfo).port}`, async (url) => {
     live.push(url);
     return new Response('live');
-  });
+  }, 'https://clients.example');
 });
 afterAll(async () => {
   server.close();
@@ -51,7 +51,7 @@ const addSite = async (s: { id: string; serviceId: number }) => void (await pool
 describe('website form drafts (Postgres)', () => {
   formSuite(async () => {
     const starter = new PgStarterStore(pool);
-    return { store: new PgFormStore(pool), starter, ledger: new PgDraftLedger(pool), lock: pgServiceLock(DB, pool), addSite, forget: (id) => starter.forgetService(id), link: (s, d) => preview.createFormLink(s, d) };
+    return { store: new PgFormStore(pool), starter, ledger: new PgDraftLedger(pool), lock: pgServiceLock(DB, pool), addSite, forget: (id) => starter.forgetService(id), link: (s, d, l) => preview.createFormLink(s, d, l) };
   });
 
   async function draft(serviceId: number, content = '<html><head></head><body class="x"><a href="/en/">EN</a></body></html>') {
@@ -69,7 +69,14 @@ describe('website form drafts (Postgres)', () => {
     const { store, starter, site, d, url } = await draft(9001);
     const html = await (await fetch(url, { headers: { 'accept-language': 'en' } })).text();
     expect(html).toMatch(/<body class="x"><div style="display:flex/);
-    expect(html).toContain('Vista previa de un borrador'); // the site's language, not the browser's
+    expect(html).toContain('BORRADOR'); // the site's language, not the browser's
+    expect(html).not.toContain('clients.example'); // not known to be a tab of its own
+    // Asked from an English page: its language. In a tab of its own, a way back; in the editing page's frame, none.
+    const en = (await preview.createFormLink(site, d.draftId, 'en')).url;
+    const open = async (dest: string) => (await fetch(en, { headers: { 'sec-fetch-dest': dest } })).text();
+    expect(await open('document')).toContain('href="https://clients.example/index.php?cmd=crsconnect&amp;action=starter&amp;service=9001"');
+    expect(await open('document')).toContain('DRAFT');
+    expect(await open('iframe')).not.toContain('clients.example');
     expect(html).toContain('/p/');
     live.length = 0;
     expect((await fetch(`${url}menu.html`)).status).toBe(404);

@@ -64,6 +64,21 @@ describe('bundled templates (v0.1.6)', () => {
     expect(kept('Le atendemos en Santa Ana, con 10 parqueos.', area)).toBeUndefined();
     expect(kept('Con gusto le atendemos por WhatsApp, con 10 parqueos.', (f) => void delete f.contact!.whatsapp)).toBeUndefined();
     expect(kept(`Llame al ${facts.contact!.phone}.`, phone)).toBeUndefined();
+    // The same phone or price, written another way.
+    for (const t of ['Llámenos al 0000-0011.', 'Llámenos al +506 0000 0011, tenemos 10 parqueos.']) {
+      expect(kept(t, phone), t).toBeUndefined();
+      expect(kept(t, area), t).toBe(t);
+    }
+    const price = (p: string) => (f: Facts) => void (f.items![0]!.price = p);
+    const withPrice = (now: string) => {
+      const old = structuredClone(facts);
+      price('₡4 500')(old);
+      const next = structuredClone(old);
+      price(now)(next);
+      return reuseTexts(r, tpl, { es: { 'contact.lead': 'Desde 4500 colones.' } }, old, next).es?.['contact.lead'];
+    };
+    expect(withPrice('₡5 000')).toBeUndefined();
+    expect(withPrice('₡4 500')).toBe('Desde 4500 colones.');
   });
 
   it('bundles all five templates', () => {

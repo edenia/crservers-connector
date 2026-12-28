@@ -74,8 +74,8 @@ export interface FormStore {
    * change) since `startedAt`, or when something newer took its place: another prepare, or another revision of the draft.
    */
   save(siteId: string, serviceId: number, d: FormDraft, files: Map<string, Buffer>, startedAt: Date): Promise<boolean>;
-  /** Keeps the question open on the draft (null: closes it); false when that revision is no longer the current one. */
-  ask(siteId: string, draftId: string, revision: number, proposal: Proposal | null): Promise<boolean>;
+  /** Keeps the question open on the draft (null: closes it). The draft's new end, or null when that revision is no longer the current one. */
+  ask(siteId: string, draftId: string, revision: number, proposal: Proposal | null): Promise<Date | null>;
   files(siteId: string, draftId: string): Promise<Map<string, Buffer>>;
   /** The draft went live: its texts and files go, the answer stays for a repeated publish_draft. */
   published(siteId: string, serviceId: number, p: Published): Promise<void>;
@@ -151,9 +151,9 @@ export class PgFormStore implements FormStore {
     });
   }
 
-  async ask(siteId: string, draftId: string, revision: number, proposal: Proposal | null): Promise<boolean> {
-    const r = await this.pool.query(`UPDATE starter_previews SET proposal = $4, call_state = 'ready', expires_at = ${LIFE} WHERE site_id = $1 AND draft_id = $2 AND revision = $3`, [siteId, draftId, revision, proposal && json(proposal)]);
-    return (r.rowCount ?? 0) > 0;
+  async ask(siteId: string, draftId: string, revision: number, proposal: Proposal | null): Promise<Date | null> {
+    const r = await this.pool.query(`UPDATE starter_previews SET proposal = $4, call_state = 'ready', expires_at = ${LIFE} WHERE site_id = $1 AND draft_id = $2 AND revision = $3 RETURNING expires_at`, [siteId, draftId, revision, proposal && json(proposal)]);
+    return r.rows[0]?.expires_at ?? null;
   }
 
   async files(siteId: string, draftId: string): Promise<Map<string, Buffer>> {
@@ -197,10 +197,10 @@ export class MemoryFormStore implements FormStore {
   }
   async ask(siteId: string, draftId: string, revision: number, proposal: Proposal | null) {
     const r = this.rows.get(siteId);
-    if (r?.draft?.draftId !== draftId || r.draft.revision !== revision) return false;
+    if (r?.draft?.draftId !== draftId || r.draft.revision !== revision) return null;
     r.draft.proposal = structuredClone(proposal) ?? undefined;
     r.callState = 'ready';
-    return true;
+    return (r.draft.expiresAt = new Date(Date.now() + FORM_DRAFT_DAYS * 86_400_000));
   }
   async files(siteId: string, draftId: string) {
     const r = this.rows.get(siteId);

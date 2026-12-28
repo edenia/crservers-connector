@@ -29,7 +29,7 @@ export interface Stores {
   /** Terminate or owner change of a service. */
   forget: (serviceId: number) => Promise<void>;
   addSite: (site: Site) => Promise<void>;
-  link: (siteId: string, draftId: string) => Promise<{ url: string; expiresAt: Date }>;
+  link: (siteId: string, draftId: string, lang?: 'es' | 'en') => Promise<{ url: string; expiresAt: Date }>;
 }
 
 type Answers = (req: DraftRequest) => unknown;
@@ -362,6 +362,13 @@ export function formSuite(stores: () => Promise<Stores>): void {
     const c = await w.accept(q, []);
     expect(c.outcome).toBe('nothing');
     expect(await w.page(d)).not.toContain('Heredia');
+  });
+
+  it('a new template with a new fact: the title asked for in the same message stays', async () => {
+    const w = await world();
+    const q = await w.revise(await w.prepare(1), { template: 'tienda', facts: [{ path: 'location.area', value: 'Heredia' }], texts: [{ lang: 'es', slot: 'hero__title', text: 'Muebles en Heredia', follows_fact: false }] }, 'hágalo tienda, título Muebles en Heredia, nos pasamos a Heredia');
+    const c = await w.accept(q, (q.proposed as { path: string }[]).map((p) => p.path));
+    expect(await w.page(c)).toContain('Muebles en Heredia');
   });
 
   it('item translations pass the same checks as every text', async () => {

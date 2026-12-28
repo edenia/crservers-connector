@@ -24,6 +24,8 @@ export interface FactIndex {
   emails: Set<string>;
   /** Folded fact phrases that name things (business name, area), compared across languages. */
   names: string[];
+  /** Opening hours as said on a clock; they count only where a text gives a time. */
+  clock: Set<number>;
 }
 
 export function indexFacts(facts: Partial<Facts> | Record<string, unknown>): FactIndex {
@@ -39,19 +41,53 @@ export function indexFacts(facts: Partial<Facts> | Record<string, unknown>): Fac
   const f = facts as Partial<Facts>;
   const emails = new Set(strs.filter((s) => /^[^\s@]+@[^\s@]+$/.test(s)).map((s) => s.toLowerCase()));
   const names = [f.business?.name, f.location?.area].filter((x): x is string => typeof x === 'string' && x.trim().length > 1).map(fold);
-  return { words, digits, emails, names };
+  const clock = new Set((facts as { clock?: number[] }).clock ?? []);
+  return { words, digits, emails, names, clock };
 }
 
-/** Opening hours as people write them: "15:00" is also "3". */
-export const clockForms = (hours: Facts['hours']): string[] => (hours ?? []).flatMap((h) => [h.open, h.close]).map((t) => String(Number(t.slice(0, 2)) % 12 || 12));
+/** The hours of the opening times as people say them: "15:00" is also "3". */
+export const clockForms = (hours: Facts['hours']): number[] => (hours ?? []).flatMap((h) => [h.open, h.close]).map((t) => Number(t.slice(0, 2)) % 12 || 12);
+
+/** The numbers a text gives as a time of day ("hasta las 3", "de 8 a 5", "3 pm"), with their place; "3 mesas" is none. */
+function clockNumbers(text: string): { at: number; run: string }[] {
+  const out: { at: number; run: string }[] = [];
+  for (const m of text.matchAll(/(?<!\d)\d{1,2}(?!\d)/g)) {
+    const [before, after] = [text.slice(0, m.index), text.slice(m.index + m[0].length)];
+    const time = /(?:\b(?:a|hasta|desde|de)\s+las?|\buntil|\btill|\bat)\s+$/i.test(before) || /^(?::\d\d)?\s*[ap]\.?\s?m\b/i.test(after) || /^:\d\d/.test(after)
+      || (/\b(?:de|from)\s+$/i.test(before) && /^(?::\d\d)?\s*(?:[ap]\.?\s?m\.?\s*)?\s(?:a|to)\s+(?:las?\s+)?\d{1,2}(?!\d)/i.test(after))
+      || /\b(?:de|from)\s+(?:las?\s+)?\d{1,2}(?::\d\d)?\s*(?:[ap]\.?\s?m\.?\s*)?\s(?:a|to)\s+(?:las?\s+)?$/i.test(before);
+    if (time) out.push({ at: m.index, run: m[0] });
+  }
+  return out;
+}
+
+/** The opening hours (as said on a clock) that a text mentions. */
+export const clockMentions = (text: string): number[] => clockNumbers(text).map((c) => Number(c.run));
+
+/** Whether a number written with any separators ("2222-3333", "4500") is one of the facts' phones or prices. */
+const isFactNumber = (d: string, idx: FactIndex) => idx.digits.some((x) => x === d || (d.length >= 7 && x.endsWith(d)));
 
 /**
  * The index to check an already accepted text against new facts: what the text says beyond the old facts (the owner
  * asked for it, or staff wrote it) stays allowed; what came from an old fact must be in the new ones.
  */
 export function indexForKept(text: string, before: Record<string, unknown>, after: Record<string, unknown>): FactIndex {
-  const old = indexFacts(before);
-  const said = [...(text.match(/[^\s@,;:()]+@[^\s@,;:()]+/g) ?? []).filter((e) => !old.emails.has(e.toLowerCase().replace(/\.$/, ''))), ...(text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !old.words.has(fold(w)))];
+  const [old, now] = [indexFacts(before), indexFacts(after)];
+  const outdated = new Set<string>();
+  const stays = new Set<string>();
+  for (const n of text.match(/\d(?:[\s().-]{0,3}\d|,\d)*/g) ?? []) {
+    const d = digitsOf(n);
+    for (const run of n.match(/\d+/g) ?? []) {
+      if (isFactNumber(d, old) || old.digits.includes(run)) (isFactNumber(d, now) || now.digits.includes(run) ? stays : outdated).add(run);
+      else stays.add(run);
+    }
+  }
+  for (const c of clockMentions(text)) if (old.clock.has(c) && !now.clock.has(c)) outdated.add(String(c)).add(String(c).padStart(2, '0'));
+  const said = [
+    ...(text.match(/[^\s@,;:()]+@[^\s@,;:()]+/g) ?? []).filter((e) => !old.emails.has(e.toLowerCase().replace(/\.$/, ''))),
+    ...(text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !/^\d+$/.test(w) && !old.words.has(fold(w))),
+    ...[...stays].filter((run) => !outdated.has(run)),
+  ];
   return indexFacts({ ...after, said });
 }
 
@@ -83,7 +119,8 @@ export function checkText(text: string, idx: FactIndex, lang?: 'es' | 'en', opts
     if (d.length >= 7 && !idx.digits.some((x) => x === d || x.endsWith(d)) && !groups.every((g) => idx.digits.includes(g))) return 'phone';
   }
   // Whole digit runs only: "20" is not in a fact that says "2015".
-  for (const run of noEmails.match(/\d+/g) ?? []) if (!idx.digits.includes(run)) return 'number';
+  const times = new Set(idx.clock.size ? clockNumbers(noEmails).filter((c) => idx.clock.has(Number(c.run))).map((c) => c.at) : []);
+  for (const m of noEmails.matchAll(/\d+/g)) if (!idx.digits.includes(m[0]) && !times.has(m.index)) return 'number';
   // Proper names: capitalized words that don't start a sentence. English headings are often in title case, where
   // every word is capitalized: there only the numbers, emails, phones and addresses above are checked.
   if (opts.heading && lang === 'en') return null;

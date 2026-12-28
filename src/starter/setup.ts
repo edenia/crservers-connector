@@ -9,7 +9,7 @@ import { makeProvider } from './providers.js';
 import { PgStarterStore, pgServiceLock, StarterSiteService, type StarterDeps } from './site.js';
 import { StarterForm } from './wizard.js';
 import { PgFormStore } from './wizardstore.js';
-import { DEFAULT_TEMPLATES_DIR, loadRenderer, type Renderer } from './templates.js';
+import { DEFAULT_TEMPLATES_DIR, loadRenderer, type Lang, type Renderer } from './templates.js';
 
 /** Why drafts are off from configuration alone, or null when everything they need is set. No budget values live in the code. */
 export function draftsOffReason(cfg: Config): string | null {
@@ -79,7 +79,7 @@ export function budgetAlert(support?: Pick<SupportLog, 'record'>): BudgetAlert {
   };
 }
 
-export async function createStarter(d: { cfg: Config; pool: Pool; core: DeployCore; support?: SupportLog; audit?: StarterDeps['audit']; formLink?: (siteId: string, draftId: string) => Promise<{ url: string; expiresAt: Date }> }): Promise<{ renderer: Renderer; service: StarterSiteService; deps: StarterDeps; helpers: StarterHelpers; form?: StarterForm }> {
+export async function createStarter(d: { cfg: Config; pool: Pool; core: DeployCore; support?: SupportLog; audit?: StarterDeps['audit']; formLink?: (siteId: string, draftId: string, lang?: Lang) => Promise<{ url: string; expiresAt: Date }> }): Promise<{ renderer: Renderer; service: StarterSiteService; deps: StarterDeps; helpers: StarterHelpers; form?: StarterForm }> {
   const renderer = await loadRenderer(d.cfg.STARTER_TEMPLATES_DIR || DEFAULT_TEMPLATES_DIR);
   renderer.available(); // a bundle that can't even list its templates fails here, where only starter sites are turned off
   const ledger = new PgDraftLedger(d.pool);

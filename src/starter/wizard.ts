@@ -35,10 +35,11 @@ export interface FormDeps {
   settings: FormSettings;
   store: FormStore;
   /** The starter store: clock, forgets and the site's status. */
-  sites: Pick<StarterStore, 'now' | 'siteActive'>;
+  sites: Pick<StarterStore, 'now' | 'siteActive' | 'forgottenSince'>;
   /** The service's lock, counted apart from publishes: drafts wait for the AI, and must not make publishes busy. */
   lock: ServiceLock;
-  link: (siteId: string, draftId: string) => Promise<{ url: string; expiresAt: Date }>;
+  /** `lang`: the language of the page that shows it, for the banner. */
+  link: (siteId: string, draftId: string, lang?: Lang) => Promise<{ url: string; expiresAt: Date }>;
   /** When the starter release `id` was published (its year is in the footer). */
   releasedAt: (siteId: string, id: string) => Promise<Date | undefined>;
   alert?: BudgetAlert;
@@ -56,14 +57,14 @@ const CHOOSE_TIMEOUT_MS = 10_000;
 export class StarterForm {
   constructor(private readonly d: FormDeps) {}
 
-  async prepare(i: { site: Site; withFs: WithFs; request: string; clientId: number; facts?: Facts; choose: string[] }): Promise<Answer> {
+  async prepare(i: { site: Site; withFs: WithFs; request: string; clientId: number; facts?: Facts; choose: string[]; lang?: Lang }): Promise<Answer> {
     this.available();
     const { site } = i;
     return this.d.lock(site.serviceId, async () => {
       // The same request again (its answer was lost): the first one's result, and no second AI call.
       const row = await this.d.store.get(site.id);
       if (row?.lastRequest === i.request) {
-        if (row.draft?.request === i.request && row.draft.clientId === i.clientId) return this.answer(site, row.draft);
+        if (row.draft?.request === i.request && row.draft.clientId === i.clientId) return this.answer(site, row.draft, i.lang);
         throw new StarterError('prepare_failed', 'This prepare did not finish; send a new one');
       }
       const startedAt = await this.d.sites.now();
@@ -84,7 +85,7 @@ export class StarterForm {
           // Starting over is not a way to get more changes: the count goes on until the site is published.
           changesUsed: row?.changesUsed ?? 0,
         };
-        return this.save(site, draft, files, startedAt);
+        return this.save(site, draft, files, startedAt, i.lang);
       });
     });
   }
@@ -120,7 +121,7 @@ export class StarterForm {
   }
 
   /** What the page needs after a reload or a lost answer. Reads the database only: no site access, no AI. */
-  async preview(site: Site, clientId: number): Promise<Answer> {
+  async preview(site: Site, clientId: number, lang?: Lang): Promise<Answer> {
     this.available();
     let row = await this.d.store.get(site.id);
     // Working without the service's lock: read again (it may have just ended), else the connector stopped meanwhile.
@@ -131,7 +132,7 @@ export class StarterForm {
     if (!row || (row.lastClient !== clientId && row.draft?.clientId !== clientId)) return { ok: true, exists: false, state: 'ready' };
     const call = { state: row.callState, ...(row.callState === 'failed' ? { failed_action: row.callKind } : {}), last_request: row.lastRequest };
     if (!row.draft || row.draft.clientId !== clientId) return { ok: true, exists: false, ...call };
-    return { ...(await this.answer(site, row.draft, row.callState !== 'working')), ...call, exists: true };
+    return { ...(await this.answer(site, row.draft, lang, row.callState !== 'working')), ...call, exists: true };
   }
 
   async revise(i: { site: Site; clientId: number; draftId: string; revision: number; lang: Lang } & ({ message: string } | { proposalId: string; accept: string[] })): Promise<Answer> {
@@ -172,8 +173,9 @@ export class StarterForm {
         const note = r.notDone || (r.rejected ? REPLY[lang].partly : '');
         if (r.proposed.length) {
           const proposal = { id: newId(), proposed: r.proposed, waiting: r.changes };
-          if (!(await this.d.store.ask(site.id, cur.draftId, cur.revision, proposal))) throw new StarterError('draft_gone', 'The draft is gone');
-          return { ok: true, outcome: 'confirm', draft_id: cur.draftId, revision: cur.revision, proposal_id: proposal.id, proposed: proposal.proposed, reply: [REPLY[lang].confirm, note].filter(Boolean).join(' '), draft_expires_at: cur.expiresAt, changes_left: Math.max(0, left), hidden_sections: [] };
+          const until = await this.d.store.ask(site.id, cur.draftId, cur.revision, proposal);
+          if (!until) throw new StarterError('draft_gone', 'The draft is gone');
+          return { ok: true, outcome: 'confirm', draft_id: cur.draftId, revision: cur.revision, proposal_id: proposal.id, proposed: proposal.proposed, reply: [REPLY[lang].confirm, note].filter(Boolean).join(' '), draft_expires_at: until, changes_left: Math.max(0, left), hidden_sections: [] };
         }
         if (!counts) return this.nothing(cur, r.notDone || REPLY[lang].nothing);
         return this.change(site, cur, r.changes, [], lang, startedAt, note);
@@ -185,8 +187,8 @@ export class StarterForm {
   private async change(site: Site, cur: Current, changes: Changes, accepted: { path: string; to: unknown }[], lang: Lang, startedAt: Date, note: string): Promise<Answer> {
     const counts = phrases(changes, [], lang).length > 0;
     if (!counts && !accepted.length) {
-      await this.d.store.ask(site.id, cur.draftId, cur.revision, null); // answered: the question must not come back
-      return this.nothing(cur, REPLY[lang].kept);
+      const until = await this.d.store.ask(site.id, cur.draftId, cur.revision, null); // answered: the question must not come back
+      return this.nothing({ ...cur, expiresAt: until ?? cur.expiresAt }, REPLY[lang].kept);
     }
     let next: Applied;
     try {
@@ -213,12 +215,16 @@ export class StarterForm {
         const slots = new Set(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => s.id));
         given = { ...given, ...written.given };
         for (const t of changes.texts) if (slots.has(t.slot) && facts.languages.includes(t.lang)) (given[t.lang] ??= {})[t.slot] = t.text;
+        for (const a of accepted) {
+          const [, l, ...slot] = a.path.startsWith('texts.') ? a.path.split('.') : [];
+          if (l && a.to && slots.has(slot.join('.')) && facts.languages.includes(l as Lang)) (given[l as Lang] ??= {})[slot.join('.')] = String(a.to);
+        }
       }
       kind = Object.values(given).some(hasText) ? 'ai' : 'plain';
     } else if (kind !== 'live' || counts) kind = Object.values(given).some(hasText) ? 'ai' : 'plain';
     const files = this.d.renderer.renderSite(facts, given);
     const { proposal: _closed, expiresAt: _old, ...draft } = cur;
-    const saved = await this.save(site, { ...draft, facts, given, kind, revision: cur.revision + 1, changesUsed: cur.changesUsed + (counts ? 1 : 0) }, files, startedAt);
+    const saved = await this.save(site, { ...draft, facts, given, kind, revision: cur.revision + 1, changesUsed: cur.changesUsed + (counts ? 1 : 0) }, files, startedAt, lang);
     const { photo, ...others } = changes;
     const changed = phrases({ ...others, ...(photo && photo === facts.photo ? { photo } : {}), texts: [...changes.texts, ...stale] }, accepted.map((a) => a.path), lang);
     return { ...saved, outcome: 'changed', changed, reply: revisedReply(lang, changed, [rewritten ? REPLY[lang].rewritten : '', note]) };
@@ -287,22 +293,22 @@ export class StarterForm {
     }
   }
 
-  private async save(site: Site, draft: FormDraft, files: Map<string, Buffer>, startedAt: Date): Promise<Answer> {
+  private async save(site: Site, draft: FormDraft, files: Map<string, Buffer>, startedAt: Date, lang?: Lang): Promise<Answer> {
     if (!(await this.d.store.save(site.id, site.serviceId, draft, files, startedAt))) {
-      if (await this.d.store.get(site.id)) throw new StarterError('draft_changed', 'Something newer took the place of this change');
+      if (!(await this.d.sites.forgottenSince(site.serviceId, startedAt)) && (await this.d.store.get(site.id))) throw new StarterError('draft_changed', 'Something newer took the place of this change');
       throw new StarterError('site_frozen', 'The service was terminated or changed owner while the draft was made');
     }
     const saved = (await this.d.store.get(site.id))?.draft;
     if (saved?.draftId !== draft.draftId) throw new StarterError('draft_gone', 'The draft is gone');
-    return this.answer(site, saved);
+    return this.answer(site, saved, lang);
   }
 
   private left(d: FormDraft): number {
     return Math.max(0, this.d.settings.changes - d.changesUsed);
   }
 
-  private async answer(site: Site, d: FormDraft & { expiresAt?: Date }, withLink = true): Promise<Answer> {
-    const link = withLink ? await this.d.link(site.id, d.draftId) : undefined;
+  private async answer(site: Site, d: FormDraft & { expiresAt?: Date }, lang?: Lang, withLink = true): Promise<Answer> {
+    const link = withLink ? await this.d.link(site.id, d.draftId, lang) : undefined;
     return {
       ok: true, draft_id: d.draftId, revision: d.revision, request: d.request,
       ...(link ? { preview_url: link.url, preview_expires_at: link.expiresAt } : {}),

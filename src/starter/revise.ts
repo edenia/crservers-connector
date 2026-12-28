@@ -3,7 +3,7 @@ import { factStrings, type Facts, type GivenSlots, type Lang, type Renderer, typ
 import type { DraftRequest } from './prompt.js';
 import { contactChannels, knownFacts, shownSlots, slotKey } from './prompt.js';
 import { stripMarkup } from './sanitize.js';
-import { checkText, clockForms, indexFacts, indexForKept } from './validate.js';
+import { checkText, clockForms, clockMentions, indexFacts, indexForKept } from './validate.js';
 import type { Changes } from './wizardstore.js';
 
 /**
@@ -138,6 +138,8 @@ const same = (a: unknown, b: unknown) => stable(a) === stable(b);
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 /** Words and numbers that carry a fact (short words are in every text). */
 const tokens = (s: string) => (s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length > 3 || /\d/.test(w));
+/** Words that say nothing about a fact, long enough to pass `tokens`. */
+const COMMON = new Set('para como desde hasta entre sobre cada todo toda todos todas nuestro nuestra nuestros nuestras with from your this that have more every'.split(' '));
 const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []) as Record<string, unknown>[];
 
 /** The model's answer, checked: only known fields, only values that come from the site or the message. */
@@ -187,7 +189,7 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
   // Texts may use the facts, what the page already says, and the owner's own words in this message.
   const shown = Object.values(texts).flatMap((t) => Object.values(t!));
   const newHours = out.proposed.find((p) => p.path === 'hours')?.to as Facts['hours'] | null | undefined;
-  const idx = indexFacts({ ...knownFacts(r, facts), said: [message, ...shown, ...factStrings(out.proposed.map((p) => p.to)), ...clockForms(newHours ?? undefined)] });
+  const idx = indexFacts({ ...knownFacts(r, facts), clock: [...clockForms(facts.hours), ...clockForms(newHours ?? undefined)], said: [message, ...shown, ...factStrings(out.proposed.map((p) => p.to))] });
   // All the item translations or none, as in the first draft.
   const second = out.changes.itemsSecond;
   if (second?.some((x) => !x.name || checkText(x.name, idx, facts.languages[1], { heading: true }) || (x.text && checkText(x.text, idx, facts.languages[1])))) {
@@ -195,8 +197,14 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
     out.rejected++;
   }
   // A text that says a proposed value belongs to the question, whatever the model marked: declined, it must not stay.
-  const already = new Set(tokens([...factStrings(facts), ...clockForms(facts.hours), ...shown].join(' ')));
-  const proposedOnly = new Set(tokens([...factStrings(out.proposed.map((p) => p.to)), ...clockForms(newHours ?? undefined)].join(' ')).filter((w) => !already.has(w)));
+  const already = new Set(tokens([...factStrings(facts), ...shown].join(' ')));
+  // In running text (descriptions) only its numbers and names count: the other words are anyone's.
+  const running = (s: string) => (s.match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => /\d/.test(w) || /^\p{Lu}/u.test(w));
+  const values = out.proposed.flatMap((p) =>
+    p.path === 'business.description' ? running(String(p.to ?? '')) : p.path === 'items' ? ((p.to as Facts['items'] | null) ?? []).flatMap((x) => [x.name, x.price ?? '', ...running(x.text ?? '')]) : factStrings({ v: p.to }));
+  const proposedOnly = new Set(tokens(values.join(' ')).filter((w) => !already.has(w) && !COMMON.has(w)));
+  const [oldClock, newClock] = [clockForms(facts.hours), clockForms(newHours ?? undefined)];
+  const saysProposed = (t: string) => tokens(t).some((w) => proposedOnly.has(w)) || clockMentions(t).some((c) => newClock.includes(c) && !oldClock.includes(c));
   const byKey = new Map(slots.map((s) => [slotKey(s.id), s]));
   const seen = new Set<string>();
   for (const t of rows(j.texts)) {
@@ -208,7 +216,7 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
     if (text === from) continue;
     seen.add(`${l}.${spec.id}`);
     if ((spec.id === 'meta.title' && [...text].length > spec.max) || checkText(text, idx, l, { heading: spec.type === 'heading' })) out.rejected++;
-    else if ((t.follows_fact === true || tokens(text).some((w) => proposedOnly.has(w))) && out.proposed.some((p) => !p.path.startsWith('texts.'))) out.proposed.push({ path: `texts.${l}.${spec.id}`, from, to: text });
+    else if ((t.follows_fact === true || saysProposed(text)) && out.proposed.some((p) => !p.path.startsWith('texts.'))) out.proposed.push({ path: `texts.${l}.${spec.id}`, from, to: text });
     else out.changes.texts.push({ lang: l, slot: spec.id, text });
   }
 
@@ -242,7 +250,8 @@ export interface Applied {
 export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Changes, accepted: { path: string; to: unknown }[]): Applied {
   const f = structuredClone(facts) as Facts & Record<string, unknown>;
   const g = structuredClone(given);
-  const setText = (lang: Lang, slot: string, text: string) => void ((g[lang] ??= {})[slot] = text);
+  // No text: the slot goes back to plain wording.
+  const setText = (lang: Lang, slot: string, text: string) => void (text ? ((g[lang] ??= {})[slot] = text) : delete g[lang]?.[slot]);
   if (c.template) f.template = c.template;
   if (c.photo) f.photo = c.photo;
   if (c.color) f.brand = { ...f.brand, color: c.color };
@@ -281,9 +290,10 @@ export function staleTexts(r: Renderer, before: Facts, after: Facts, given: Give
     const plain = r.fallbackSlots(tpl, after, lang);
     for (const s of tpl.manifest.slots) {
       const t = given[lang]?.[s.id];
-      if (typeof t !== 'string') continue;
+      if (typeof t !== 'string' || !t) continue;
       const heading = { heading: s.type === 'heading' };
-      if (checkText(t, indexForKept(t, old, now), lang, heading)) out.push({ lang, slot: s.id, text: String(plain[s.id] ?? '') });
+      // Only what the new facts made wrong: a text that never passed (staff may write freely) is not about this change.
+      if (checkText(t, indexForKept(t, old, now), lang, heading) && !checkText(t, indexForKept(t, old, old), lang, heading)) out.push({ lang, slot: s.id, text: String(plain[s.id] ?? '') });
     }
   }
   return out;

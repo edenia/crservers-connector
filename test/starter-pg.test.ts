@@ -1,7 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { b64url, hmac } from '../src/crypto.js';
 import { migrate } from '../src/db/migrate.js';
+import { SiteRepo } from '../src/sites.js';
+import { starterSiteEndpoint } from '../src/starter/endpoint.js';
 import { SupportLog } from '../src/db/support.js';
 import { PgDraftLedger } from '../src/starter/budget.js';
 import { PgStarterStore, pgServiceLock, StarterError } from '../src/starter/site.js';
@@ -220,5 +225,36 @@ describe('starter_sites (Postgres)', () => {
     new SupportLog(pool).record({ kind: 'starter_budget', ok: true, error: 'warn: 16.00 of 20.00 USD this month' });
     await new Promise((ok) => setTimeout(ok, 100));
     expect((await pool.query(`SELECT count(*)::int AS n FROM support_events WHERE kind = 'starter_budget'`)).rows[0].n).toBe(1);
+  });
+});
+
+describe('the stored folder layout (Postgres)', () => {
+  it('a check changes it only when the call sends one', async () => {
+    const id = randomUUID();
+    const confirmed = new Date('2026-01-02T03:04:05.000Z');
+    await pool.query(`INSERT INTO sites (id, service_id, domain, ftp_host, ftp_user, ftp_password_enc, kind, protected_dirs, layout_checked_at) VALUES ($1, 950, 's950.example', 'h', 'u', 'x', 'main', '{tienda,blog}', $2)`, [id, confirmed]);
+    const seen: string[][] = [];
+    const key = randomBytes(32);
+    const service = { reusedCheck: async (site: { protectedDirs: string[] }) => (seen.push(site.protectedDirs), { kind: 'placeholder' }) };
+    const app = express();
+    const handler = starterSiteEndpoint({ pool, sites: new SiteRepo(pool, randomBytes(32)), reqKey: key, renderer: {}, service } as never);
+    app.post('/', express.raw({ type: 'application/json' }), (req, res, next) => void handler(req, res).catch(next));
+    const server = app.listen(0);
+    const check = async (registration: object) => {
+      const raw = JSON.stringify({ at: Math.floor(Date.now() / 1000), nonce: randomUUID(), service_id: 950, action: 'check', registration: { account_id: 950, domain: 's950.example', ...registration } });
+      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-crs-signature': b64url(hmac(key, raw)) }, body: raw });
+      expect(await res.json()).toMatchObject({ ok: true, state: 'placeholder' });
+      return (await pool.query('SELECT kind, protected_dirs, layout_checked_at FROM sites WHERE id = $1', [id])).rows[0];
+    };
+    try {
+      expect(await check({ kind: 'main' })).toEqual({ kind: 'main', protected_dirs: ['tienda', 'blog'], layout_checked_at: confirmed });
+      const sent = await check({ kind: 'main', protected_dirs: ['tienda'] });
+      expect(sent.protected_dirs).toEqual(['tienda']);
+      expect(sent.layout_checked_at.getTime()).toBeGreaterThan(confirmed.getTime());
+      // The check itself reads the site with the stored list.
+      expect(seen).toEqual([['tienda', 'blog'], ['tienda']]);
+    } finally {
+      server.close();
+    }
   });
 });

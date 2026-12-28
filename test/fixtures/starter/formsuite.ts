@@ -322,6 +322,16 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(await w.form.prepare({ site: w.site, withFs: w.withFs, clientId: CLIENT, request: REQ(3), choose: [] })).toMatchObject({ draft: 'live', design_updated: true });
   });
 
+  it('start live: a photo the template no longer offers is replaced by one that fits the business, as in a publish', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    await w.form.publishDraft({ site: w.site, withFs: w.withFs, clientId: CLIENT, draftId: String(d.draft_id), revision: 1 });
+    const st = (await w.starter.get(w.site.id))!;
+    await w.starter.put({ ...st, facts: { ...st.facts, template: 'general', photo: 'desk-lamp', business: { ...st.facts.business, name: 'Muebles Ejemplo' } } }, await w.starter.now());
+    const l = await w.form.prepare({ site: w.site, withFs: w.withFs, clientId: CLIENT, request: REQ(3), choose: [] });
+    expect((l.facts as Facts).photo).toBe('workshop-bench');
+  });
+
   it('a draft made for one client is not shown to, changed or published by another', async () => {
     const w = await world();
     const d = await w.prepare(1, { clientId: 45 });

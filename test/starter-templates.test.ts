@@ -45,7 +45,6 @@ describe('bundled templates (v0.2.0)', () => {
     }
   });
 
-
   it('keeps the page title when only a price changes, not when an item or the description does', () => {
     const facts = JSON.parse(readFileSync(new URL('general-full.json', DIR), 'utf8')) as Facts;
     const texts = JSON.parse(readFileSync(new URL('general-full.slots.json', DIR), 'utf8')) as GivenSlots;

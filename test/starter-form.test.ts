@@ -109,6 +109,24 @@ describe('facts said in the texts', () => {
     expect(kept(price, ['location.area'], 'Desde ₡5.500.')).toBe(false);
     expect(kept(price, ['items'], 'Desde ₡5.500.')).toBe(true);
   });
+  it('a new description is offered whole for the text about the business, however short or long it is', async () => {
+    const r = await loadRenderer();
+    const long = 'Fabricamos sillas y mesas a la medida para casas, oficinas y restaurantes de todo el Valle Central. También arreglamos muebles antiguos con cuidado y paciencia. Entregamos a domicilio.';
+    const now = { ...facts, business: { ...facts.business, description: 'Reparamos camas viejas en Alajuela.' } } as Facts;
+    const about = 'Reparamos camas viejas en Alajuela con mucho cuidado.';
+    for (const value of [long, 'Hacemos sillas nuevas.']) {
+      for (const texts of [[], [{ lang: 'es', slot: 'hero__lead', text: 'Muebles con historia.', follows_fact: false }]]) {
+        // The cover text is a written one, from before or from this very message.
+        const given = { es: { 'about.body': about, ...(texts.length ? {} : { 'hero.lead': 'Con gusto le atendemos.' }) } };
+        const v = readRevise(r, now, given, value, json({ facts: [{ path: 'business.description', value }], texts }));
+        expect(v.proposed.find((p) => p.path === 'texts.es.about.body')?.to).toBe(value);
+        const next = applyChanges(r, now, given, v.changes, v.proposed);
+        expect(r.renderSite(next.facts, next.given).get('index.html')!.toString('utf8').split('<main')[1]).toContain(value.split('.')[0]!);
+      }
+    }
+    // What the model is told is what the page shows.
+    expect(buildRevise(r, now, { es: { 'hero.lead': 'Con gusto le atendemos.' } }, 'x', 'es').user).toMatch(/"about__body":\s*"Reparamos camas viejas en Alajuela\."/);
+  });
   it('another template: texts for places it does not have go, so an old fact cannot come back with them', async () => {
     const r = await loadRenderer();
     const has = (t: string) => new Set(r.loadTemplate(t).manifest.slots.map((x) => x.id));

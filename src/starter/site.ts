@@ -308,6 +308,12 @@ export class StarterSiteService {
         throw new StarterError('not_placeholder', 'The site has files that are not the hosting placeholder, and it changed since its starter release');
       }
       if (prepared && prepared.baseRelease !== (kind === 'starter_unchanged' ? state!.releaseId : '')) {
+        // These very files are live: an earlier try published them and could not note it. Its answer, and no second release.
+        if (kind === 'starter_unchanged' && sameFiles(prepared.files, state!.files)) {
+          const live: StarterResult = { releaseId: state!.releaseId, releaseNumber: state!.releaseNumber, draft: Object.values(prepared.given).some((g) => g && Object.keys(g).length > 0) ? 'ai' : 'plain', draftOutcome: 'form_draft', url: `https://${site.domain}/`, mode: 'update', languages: facts.languages };
+          await input.live?.(live);
+          return live;
+        }
         throw new StarterError('not_placeholder', 'The site was published again after this draft was made');
       }
       const mode: StarterResult['mode'] = kind === 'starter_unchanged' ? 'update' : 'first';
@@ -618,6 +624,9 @@ function placeholderOnly(data: Map<string, Buffer>): boolean {
   for (const [p, b] of data) if (p === SITE_GUIDE || !isSkeletonPath(p) || !matchesSkeleton(p, b)) return false;
   return true;
 }
+
+/** Whether these are exactly the files of a release (path and hash). */
+export const sameFiles = (files: Map<string, Buffer>, released: Record<string, string>) => files.size === Object.keys(released).length && [...files].every(([p, b]) => released[p] === sha256(b));
 
 export const hasText = (g: LangTexts | undefined) => Boolean(g && Object.entries(g).some(([k, v]) => k !== 'items' && typeof v === 'string' && v.trim()));
 

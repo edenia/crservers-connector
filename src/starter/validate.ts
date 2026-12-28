@@ -45,8 +45,8 @@ export function indexFacts(facts: Partial<Facts> | Record<string, unknown>): Fac
   return { words, digits, emails, names, clock };
 }
 
-/** The hours of the opening times as people say them: "15:00" is also "3". */
-export const clockForms = (hours: Facts['hours']): number[] => (hours ?? []).flatMap((h) => [h.open, h.close]).map((t) => Number(t.slice(0, 2)) % 12 || 12);
+/** The hours of the opening times as people say them: "15:00" is 15 and also 3. */
+export const clockForms = (hours: Facts['hours']): number[] => (hours ?? []).flatMap((h) => [h.open, h.close]).map((t) => Number(t.slice(0, 2))).flatMap((n) => [n, n % 12 || 12]);
 
 /** The numbers a text gives as a time of day ("hasta las 3", "de 8 a 5", "3 pm"), with their place; "3 mesas" is none. */
 function clockNumbers(text: string): { at: number; run: string }[] {

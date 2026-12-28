@@ -71,7 +71,7 @@ export interface FormStore {
   end(siteId: string, state: 'ready' | 'failed'): Promise<void>;
   /**
    * Saves the draft and its files. False, and nothing saved, when the service's data was forgotten (terminate, owner
-   * change) since `startedAt`, or when something newer took its place: another prepare, or another revision of the draft.
+   * change) since `startedAt`, or when something newer took its place: any newer call for a prepare, another revision for a change.
    */
   save(siteId: string, serviceId: number, d: FormDraft, files: Map<string, Buffer>, startedAt: Date): Promise<boolean>;
   /** Keeps the question open on the draft (null: closes it). The draft's new end, or null when that revision is no longer the current one. */
@@ -136,7 +136,7 @@ export class PgFormStore implements FormStore {
         `UPDATE starter_previews SET call_state = 'ready', draft_id = $3, request = $4, client_id = $5, revision = $6, facts = $7, given = $8, draft_kind = $9, design_updated = $10,
            base_release = $11, changes_used = $12, proposal = NULL, published = NULL, expires_at = ${LIFE}
          WHERE site_id = $1 AND NOT EXISTS (SELECT 1 FROM starter_forgets WHERE service_id = $2 AND at >= $13)
-           AND last_request = CASE WHEN $6 = 1 THEN $4 ELSE last_request END AND ($6 = 1 OR (draft_id = $3 AND revision = $6 - 1))`,
+           AND CASE WHEN $6 = 1 THEN last_request = $4 AND call_kind = 'prepare' AND call_state = 'working' ELSE draft_id = $3 AND revision = $6 - 1 END`,
         [siteId, serviceId, d.draftId, d.request, d.clientId, d.revision, json(d.facts), json(d.given), d.kind, d.designUpdated, d.baseRelease, d.changesUsed, startedAt],
       );
       if (!r.rowCount) return false;
@@ -163,7 +163,7 @@ export class PgFormStore implements FormStore {
 
   async published(siteId: string, serviceId: number, p: Published): Promise<void> {
     await inServiceTx(this.pool, serviceId, async (c) => {
-      const r = await c.query(`UPDATE starter_previews SET ${NO_DRAFT}, changes_used = 0, published = $3, expires_at = ${LIFE} WHERE site_id = $1 AND draft_id = $2`, [siteId, p.draftId, json(p)]);
+      const r = await c.query(`UPDATE starter_previews SET ${NO_DRAFT}, call_state = 'ready', changes_used = 0, published = $3, expires_at = ${LIFE} WHERE site_id = $1 AND draft_id = $2`, [siteId, p.draftId, json(p)]);
       if (r.rowCount) await c.query('DELETE FROM starter_preview_files WHERE site_id = $1', [siteId]);
     });
   }
@@ -190,7 +190,7 @@ export class MemoryFormStore implements FormStore {
   async save(siteId: string, serviceId: number, d: FormDraft, files: Map<string, Buffer>, startedAt: Date) {
     const r = this.rows.get(siteId);
     const f = this.forgets.get(serviceId);
-    if (!r || (f && f >= startedAt) || (d.revision === 1 ? r.lastRequest !== d.request : r.draft?.draftId !== d.draftId || r.draft.revision !== d.revision - 1)) return false;
+    if (!r || (f && f >= startedAt) || (d.revision === 1 ? r.lastRequest !== d.request || r.callKind !== 'prepare' || r.callState !== 'working' : r.draft?.draftId !== d.draftId || r.draft.revision !== d.revision - 1)) return false;
     const { proposal: _p, ...draft } = structuredClone(d);
     this.rows.set(siteId, { ...r, callState: 'ready', changesUsed: d.changesUsed, draft: { ...draft, expiresAt: new Date(Date.now() + FORM_DRAFT_DAYS * 86_400_000) }, published: undefined, content: new Map(files) });
     return true;
@@ -208,7 +208,7 @@ export class MemoryFormStore implements FormStore {
   }
   async published(siteId: string, _serviceId: number, p: Published) {
     const r = this.rows.get(siteId);
-    if (r?.draft?.draftId === p.draftId) this.rows.set(siteId, { ...r, draft: undefined, changesUsed: 0, published: structuredClone(p), content: new Map() });
+    if (r?.draft?.draftId === p.draftId) this.rows.set(siteId, { ...r, draft: undefined, callState: 'ready', changesUsed: 0, published: structuredClone(p), content: new Map() });
   }
 }
 

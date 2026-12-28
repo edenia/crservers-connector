@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { templateByWords } from '../src/starter/choose.js';
-import { applyChanges, buildRevise, readRevise } from '../src/starter/revise.js';
+import { acceptedParts, applyChanges, buildRevise, readRevise } from '../src/starter/revise.js';
 import { MemoryStarterStore, memoryServiceLock } from '../src/starter/site.js';
 import { loadRenderer, type Facts } from '../src/starter/templates.js';
 import { MemoryFormStore } from '../src/starter/wizardstore.js';
@@ -80,6 +80,17 @@ describe('facts said in the texts', () => {
     expect(ask('Abierto de 9 a 5.', 'Abierto de 9 a 5, con gusto.', later)).toEqual([true, 0]);
     expect(ask('Estamos en Escazú.', 'Con gusto en Escazú.', { facts: [{ path: 'location.area', value: 'Heredia' }] })).toEqual([true, 0]);
     expect(ask('Hola.', 'Le atendemos con gusto.', later)).toEqual([false, 1]);
+  });
+  it('a text accepted without its new closing time is left out, also written as 17:00 when 17 is in another fact', async () => {
+    const r = await loadRenderer();
+    const g = { ...facts, location: { address: 'Casa 17' }, hours: [{ days: [...week], open: '09:00', close: '18:00' }] } as Facts;
+    const path = 'texts.es.contact.lead';
+    const kept = (to: string, accept: string[]) => acceptedParts(r, g, {}, [{ path: 'hours', to: [{ days: [...week], open: '09:00', close: '17:00' }] }, { path, to }], accept).map((p) => p.path);
+    for (const text of ['Abierto hasta las 17.', 'Abierto hasta las 17:00.', 'Abierto hasta las 5.']) {
+      expect(kept(text, [path]), text).toEqual([]);
+      expect(kept(text, ['hours', path]), text).toEqual(['hours', path]);
+    }
+    expect(kept('Estamos en la casa 17.', [path])).toEqual([path]);
   });
   it('another template: texts for places it does not have go, so an old fact cannot come back with them', async () => {
     const r = await loadRenderer();

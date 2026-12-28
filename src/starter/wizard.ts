@@ -1,4 +1,3 @@
-import { sha256 } from '../deploy/core.js';
 import type { SiteFs } from '../deploy/sitefs.js';
 import type { Site } from '../sites.js';
 import type { DraftLedger } from './budget.js';
@@ -6,8 +5,8 @@ import { chooseTemplate } from './choose.js';
 import type { BudgetAlert, Drafter, FormCall } from './draft.js';
 import { cappedCall, type HelperSettings } from './helpers.js';
 import type { DraftProvider } from './providers.js';
-import { applyChanges, buildRevise, phrases, readRevise, REPLY, revisedReply, staleTexts, type Applied, type Revision } from './revise.js';
-import { bookkeepingFailed, hasText, onlyLanguages, StarterError, type ServiceLock, type StarterSiteService, type StarterStore } from './site.js';
+import { acceptedParts, applyChanges, buildRevise, phrases, readRevise, REPLY, revisedReply, staleTexts, type Applied, type Revision } from './revise.js';
+import { bookkeepingFailed, hasText, onlyLanguages, sameFiles, StarterError, type ServiceLock, type StarterSiteService, type StarterStore } from './site.js';
 import type { Facts, GivenSlots, Lang, Renderer } from './templates.js';
 import { newId, type Changes, type FormDraft, type FormRow, type FormStore } from './wizardstore.js';
 
@@ -117,7 +116,7 @@ export class StarterForm {
   private async asPublished(site: Site, releaseId: string, made: { facts: Facts; given: GivenSlots }, files: Record<string, string>): Promise<boolean> {
     const at = await this.d.releasedAt(site.id, releaseId);
     const then = this.d.renderer.renderSite(made.facts, made.given, at?.getUTCFullYear());
-    return then.size === Object.keys(files).length && [...then].every(([p, b]) => files[p] === sha256(b));
+    return sameFiles(then, files);
   }
 
   /** What the page needs after a reload or a lost answer. Reads the database only: no site access, no AI. */
@@ -148,8 +147,9 @@ export class StarterForm {
         if ('proposalId' in i) {
           const p = cur.proposal;
           if (!p || p.id !== i.proposalId) throw new StarterError('draft_changed', 'That question is no longer open');
-          const accepted = p.proposed.filter((x) => i.accept.includes(x.path));
-          return this.change(site, cur, p.waiting, accepted, lang, startedAt, '');
+          const accepted = acceptedParts(this.d.renderer, cur.facts, cur.given, p.proposed, i.accept);
+          const dropped = p.proposed.filter((x) => i.accept.includes(x.path)).length - accepted.length;
+          return this.change(site, cur, p.waiting, accepted, lang, startedAt, dropped ? REPLY[lang].partly : '');
         }
         const req = buildRevise(this.d.renderer, cur.facts, cur.given, i.message, lang);
         const out = await cappedCall(this.ai(this.d.ai.timeoutMs), { serviceId: site.serviceId, kind: 'revise', round: cur.revision + 1 }, req);
@@ -185,6 +185,15 @@ export class StarterForm {
 
   /** Applies changes and accepted facts as a new revision. */
   private async change(site: Site, cur: Current, changes: Changes, accepted: { path: string; to: unknown }[], lang: Lang, startedAt: Date, note: string): Promise<Answer> {
+    if (changes.template) {
+      // Texts for places the new template doesn't have are not applied, so they are not reported either.
+      const slots = new Set(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => s.id));
+      const texts = changes.texts.filter((t) => slots.has(t.slot));
+      const kept = accepted.filter((a) => !a.path.startsWith('texts.') || slots.has(a.path.split('.').slice(2).join('.')));
+      if (texts.length < changes.texts.length || kept.length < accepted.length) note ||= REPLY[lang].partly;
+      changes = { ...changes, texts };
+      accepted = kept;
+    }
     const counts = phrases(changes, [], lang).length > 0;
     if (!counts && !accepted.length) {
       const until = await this.d.store.ask(site.id, cur.draftId, cur.revision, null); // answered: the question must not come back
@@ -240,15 +249,22 @@ export class StarterForm {
   async publishDraft(i: { site: Site; withFs: WithFs; clientId: number; draftId: string; revision: number }): Promise<Answer> {
     this.available();
     const { site } = i;
-    const before = (await this.d.store.get(site.id))?.published;
-    if (before && before.draftId === i.draftId && before.revision === i.revision && before.clientId === i.clientId) return before.answer;
+    const earlier = (row: FormRow | null) => {
+      const p = row?.published;
+      return p && p.draftId === i.draftId && p.revision === i.revision && p.clientId === i.clientId ? p.answer : undefined;
+    };
+    const before = earlier(await this.d.store.get(site.id));
+    if (before) return before;
     let answer: Answer = {};
+    let done: Answer | undefined;
     await i.withFs((fs) =>
       this.d.service.publish({
         site,
         fs,
         prepared: async () => {
-          const cur = this.current(await this.d.store.get(site.id), i);
+          const row = await this.d.store.get(site.id);
+          done = earlier(row); // the same call may have finished while this one was on its way to the lock
+          const cur = this.current(row, i);
           const files = await this.d.store.files(site.id, cur.draftId);
           if (!files.has('index.html')) throw new StarterError('draft_gone', 'The draft is gone');
           return { facts: cur.facts, given: cur.given, files, baseRelease: cur.baseRelease };
@@ -261,7 +277,10 @@ export class StarterForm {
           await note().catch(note).catch((e: Error) => bookkeepingFailed('starter_form_publish_note_failed', site.serviceId, e));
         },
       }),
-    );
+    ).catch((e: unknown) => {
+      if (!done) throw e;
+      answer = done;
+    });
     return answer;
   }
 

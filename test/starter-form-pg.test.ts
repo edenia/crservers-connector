@@ -89,6 +89,7 @@ describe('website form drafts (Postgres)', () => {
 
   it('a link stops working when the draft is replaced, forgotten or expired; the page is in the site\'s language, or in both', async () => {
     const a = await draft(9002);
+    await a.store.begin(a.site, 9002, { kind: 'prepare', request: REQ(1), clientId: CLIENT });
     await a.store.save(a.site, 9002, { ...a.d, draftId: newId() }, new Map([['index.html', Buffer.from('nuevo')]]), await a.starter.now());
     const replaced = await fetch(a.url);
     expect(replaced.status).toBe(404);

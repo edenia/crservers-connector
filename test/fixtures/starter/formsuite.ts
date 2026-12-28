@@ -444,6 +444,81 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(tries).toBe(2);
   });
 
+  it('a publish that could not be noted at all: trying again gives its answer, without a second release', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const real = w.store.published.bind(w.store);
+    w.store.published = async () => {
+      throw new Error('down');
+    };
+    const go = () => w.form.publishDraft({ site: w.site, withFs: w.withFs, clientId: CLIENT, draftId: String(d.draft_id), revision: 1 });
+    const first = await go();
+    w.store.published = real;
+    expect(await go()).toEqual(first);
+    expect(await w.core.listReleases(w.site.id)).toHaveLength(1);
+    expect(await w.form.preview(w.site, CLIENT)).toMatchObject({ exists: false, state: 'ready' });
+  });
+
+  it('two equal publish calls: the one that comes second to the lock gets the first one\'s answer', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const call = (withFs: WithFs) => w.form.publishDraft({ site: w.site, withFs, clientId: CLIENT, draftId: String(d.draft_id), revision: 1 });
+    let first: Record<string, unknown> | undefined;
+    const second = await call(async (fn) => {
+      first = await call(w.withFs); // finishes after the second looked for an earlier answer, and before it has the lock
+      return w.withFs(fn);
+    });
+    expect(first).toMatchObject({ ok: true, release_number: 1 });
+    expect(second).toEqual(first);
+    expect(await w.core.listReleases(w.site.id)).toHaveLength(1);
+  });
+
+  it('a prepare that lost its lock saves nothing once a change or a publish came after it', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const { expiresAt: _e, ...draft } = (await w.store.get(w.site.id))!.draft!;
+    const files = await w.store.files(w.site.id, draft.draftId);
+    const late = async (n: number) => w.store.save(w.site.id, w.serviceId, { ...draft, draftId: randomUUID(), request: REQ(n), revision: 1 }, files, await w.starter.now());
+    const lost = (n: number) => w.store.begin(w.site.id, w.serviceId, { kind: 'prepare', request: REQ(n), clientId: CLIENT });
+    await lost(2);
+    const c = await w.revise(d, { color: '#1f3f6b' });
+    expect(await late(2)).toBe(false);
+    expect(await w.form.preview(w.site, CLIENT)).toMatchObject({ draft_id: d.draft_id, revision: 2 });
+    await lost(3);
+    await w.form.publishDraft({ site: w.site, withFs: w.withFs, clientId: CLIENT, draftId: String(c.draft_id), revision: 2 });
+    expect(await late(3)).toBe(false);
+    expect(await w.form.preview(w.site, CLIENT)).toMatchObject({ exists: false, state: 'ready' });
+    await lost(4);
+    expect(await late(4)).toBe(true); // still the newest call
+  });
+
+  it('an accepted text does not bring in a value that was declined', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const t = (slot: string, text: string) => ({ lang: 'es', slot, text, follows_fact: true });
+    const q = await w.revise(d, { facts: [{ path: 'location.area', value: 'Escazú' }, { path: 'contact.phone', value: '+50622223333' }], texts: [t('about__title', 'Un taller en Escazú'), t('contact__lead', 'Llame al 2222-3333.')] }, 'nos pasamos a Escazú y el teléfono es 2222-3333');
+    const c = await w.accept(q, ['contact.phone', 'texts.es.about.title', 'texts.es.contact.lead']);
+    expect((c.facts as Facts).location).toEqual(facts.location);
+    expect(await w.page(c)).not.toContain('Escazú');
+    expect(await w.page(c)).toContain('Llame al 2222-3333.');
+    expect(c.changed).not.toContain('los textos sobre el negocio');
+    expect(c.reply).toContain('Una parte no la pude aplicar');
+  });
+
+  it('another template: takes a cover only that one has, and does not claim texts it has no place for', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const ids = (t: string) => w.r.loadTemplate(t).photos.map((p) => p.id);
+    const slots = (t: string) => w.r.loadTemplate(t).manifest.slots.map((s) => s.id);
+    const photo = ids('restaurante').filter((x) => !ids('servicios').includes(x)).at(-1)!;
+    const gone = slots('servicios').find((x) => x.startsWith('services.') && !slots('restaurante').includes(x))!;
+    expect(await w.revise(d, { photo })).toMatchObject({ outcome: 'nothing' }); // this template does not offer it
+    const c = await w.revise(d, { template: 'restaurante', photo, texts: [{ lang: 'es', slot: gone.replace('.', '__'), text: 'Con gusto', follows_fact: false }] }, 'hágalo como un restaurante');
+    expect(c.facts).toMatchObject({ template: 'restaurante', photo });
+    expect(c.changed).toEqual(['el diseño', 'la foto de portada']);
+    expect(c.reply).toContain('Una parte no la pude aplicar');
+  });
+
   it('an unchanged list is not asked about', async () => {
     const w = await world();
     const d = await w.prepare(1);

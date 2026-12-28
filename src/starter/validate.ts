@@ -42,6 +42,19 @@ export function indexFacts(facts: Partial<Facts> | Record<string, unknown>): Fac
   return { words, digits, emails, names };
 }
 
+/** Opening hours as people write them: "15:00" is also "3". */
+export const clockForms = (hours: Facts['hours']): string[] => (hours ?? []).flatMap((h) => [h.open, h.close]).map((t) => String(Number(t.slice(0, 2)) % 12 || 12));
+
+/**
+ * The index to check an already accepted text against new facts: what the text says beyond the old facts (the owner
+ * asked for it, or staff wrote it) stays allowed; what came from an old fact must be in the new ones.
+ */
+export function indexForKept(text: string, before: Record<string, unknown>, after: Record<string, unknown>): FactIndex {
+  const old = indexFacts(before);
+  const said = [...(text.match(/[^\s@,;:()]+@[^\s@,;:()]+/g) ?? []).filter((e) => !old.emails.has(e.toLowerCase().replace(/\.$/, ''))), ...(text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !old.words.has(fold(w)))];
+  return indexFacts({ ...after, said });
+}
+
 export type Rejection = 'number' | 'email' | 'phone' | 'url' | 'name' | 'empty' | 'tuteo';
 
 /** Informal "tú"/"vos" forms: Spanish copy always uses "usted" (brand rule). */

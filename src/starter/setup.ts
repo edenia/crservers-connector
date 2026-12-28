@@ -91,7 +91,7 @@ export async function createStarter(d: { cfg: Config; pool: Pool; core: DeployCo
   // Needs a number of included changes: without it the form's drafts stay off (no default on purpose).
   const form = d.formLink && d.cfg.STARTER_DRAFT_CHANGES > 0
     ? new StarterForm({
-        renderer, service, drafter, ledger, provider, ai: draftSettings(d.cfg), store: new PgFormStore(d.pool), sites: deps.store, lock: deps.lock, link: d.formLink,
+        renderer, service, drafter, ledger, provider, ai: draftSettings(d.cfg), store: new PgFormStore(d.pool), sites: deps.store, lock: pgServiceLock(d.cfg.DATABASE_URL, d.pool), link: d.formLink,
         settings: { changes: d.cfg.STARTER_DRAFT_CHANGES, maxCalls: d.cfg.STARTER_DRAFT_MAX_CALLS, maxUsd: d.cfg.STARTER_DRAFT_MAX_USD },
         releasedAt: async (siteId, id) => (await d.core.listReleases(siteId)).find((r) => r.id === id)?.createdAt, alert: budgetAlert(d.support),
       })

@@ -1,3 +1,4 @@
+import { clockForms } from './validate.js';
 import type { Facts, Lang, Renderer, SlotSpec, Template } from './templates.js';
 
 /**
@@ -27,6 +28,12 @@ export function shownSlots(r: Renderer, tpl: Template, facts: Facts): SlotSpec[]
   return tpl.manifest.slots.filter((s) => shown.has(s.id.split('.')[0]!));
 }
 
+/** How visitors can reach the business, by name only. */
+export const contactChannels = (r: Renderer, facts: Facts): string[] => [['whatsapp', 'WhatsApp'], ['phone', 'phone'], ['email', 'email']].filter(([k]) => r.fact(facts, `contact.${k}`) !== undefined).map(([, n]) => n!);
+
+/** Everything a checked text may say: the facts, the names of the ways to get in touch, and the hours as people write them. */
+export const knownFacts = (r: Renderer, f: Facts): Record<string, unknown> => ({ ...f, contact_channels: contactChannels(r, f), clock: clockForms(f.hours) });
+
 /** Only the facts the shown slots may use (no phone, email or links unless a slot names them), plus items when translating. */
 export function factsForDraft(r: Renderer, facts: Facts, slots: SlotSpec[], withItems: boolean): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -43,7 +50,7 @@ export function factsForDraft(r: Renderer, facts: Facts, slots: SlotSpec[], with
     o[parts.at(-1)!] = p === 'items' ? (v as Facts['items'])!.map(({ name, text }) => ({ name, ...(text ? { text } : {}) })) : v;
   }
   // How visitors can reach the business, by name only (the numbers and addresses stay out of the draft).
-  const channels = [['whatsapp', 'WhatsApp'], ['phone', 'phone'], ['email', 'email']].filter(([k]) => r.fact(facts, `contact.${k}`) !== undefined).map(([, n]) => n!);
+  const channels = contactChannels(r, facts);
   if (channels.length) out.contact_channels = channels;
   return out;
 }

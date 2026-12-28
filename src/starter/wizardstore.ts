@@ -32,7 +32,8 @@ export interface FormDraft {
   draftId: string;
   /** The prepare that made it. */
   request: string;
-  clientId?: number;
+  /** The client it was made for: nobody else sees, changes or publishes it. */
+  clientId: number;
   revision: number;
   facts: Facts;
   given: GivenSlots;
@@ -48,15 +49,15 @@ export interface FormDraft {
 export interface Published {
   draftId: string;
   revision: number;
-  clientId?: number;
+  clientId: number;
   answer: Record<string, unknown>;
 }
 
 export interface FormRow {
   callKind: 'prepare' | 'revise';
   callState: 'working' | 'ready' | 'failed';
-  lastRequest?: string;
-  lastClient?: number;
+  lastRequest: string;
+  lastClient: number;
   draft?: FormDraft & { expiresAt: Date };
   changesUsed: number;
   published?: Published;
@@ -65,13 +66,16 @@ export interface FormRow {
 export interface FormStore {
   get(siteId: string): Promise<FormRow | null>;
   /** The newest call starts working. A prepare leaves the current draft as it is until the new one is ready. */
-  begin(siteId: string, serviceId: number, call: { kind: 'prepare'; request: string; clientId?: number } | { kind: 'revise' }): Promise<void>;
+  begin(siteId: string, serviceId: number, call: { kind: 'prepare'; request: string; clientId: number } | { kind: 'revise' }): Promise<void>;
   /** The newest call ended without a new draft. */
   end(siteId: string, state: 'ready' | 'failed'): Promise<void>;
-  /** Saves the draft and its files, unless the service's data was forgotten (terminate, owner change) since `startedAt`. */
+  /**
+   * Saves the draft and its files. False, and nothing saved, when the service's data was forgotten (terminate, owner
+   * change) since `startedAt`, or when something newer took its place: another prepare, or another revision of the draft.
+   */
   save(siteId: string, serviceId: number, d: FormDraft, files: Map<string, Buffer>, startedAt: Date): Promise<boolean>;
-  /** Keeps the question open on the draft; false when that draft is gone. */
-  ask(siteId: string, draftId: string, proposal: Proposal): Promise<boolean>;
+  /** Keeps the question open on the draft (null: closes it); false when that revision is no longer the current one. */
+  ask(siteId: string, draftId: string, revision: number, proposal: Proposal | null): Promise<boolean>;
   files(siteId: string, draftId: string): Promise<Map<string, Buffer>>;
   /** The draft went live: its texts and files go, the answer stays for a repeated publish_draft. */
   published(siteId: string, serviceId: number, p: Published): Promise<void>;
@@ -90,14 +94,14 @@ export class PgFormStore implements FormStore {
     return {
       callKind: r.call_kind,
       callState: r.call_state,
-      ...(r.last_request ? { lastRequest: r.last_request } : {}),
-      ...(r.last_client === null ? {} : { lastClient: r.last_client }),
+      lastRequest: r.last_request,
+      lastClient: r.last_client,
       changesUsed: r.changes_used,
       ...(r.published ? { published: r.published } : {}),
       ...(r.draft_id
         ? {
             draft: {
-              draftId: r.draft_id, request: r.request, ...(r.client_id === null ? {} : { clientId: r.client_id }), revision: r.revision, facts: r.facts, given: r.given, kind: r.draft_kind,
+              draftId: r.draft_id, request: r.request, clientId: r.client_id, revision: r.revision, facts: r.facts, given: r.given, kind: r.draft_kind,
               designUpdated: r.design_updated, baseRelease: r.base_release, changesUsed: r.changes_used, ...(r.proposal ? { proposal: r.proposal } : {}), expiresAt: r.expires_at,
             },
           }
@@ -105,7 +109,7 @@ export class PgFormStore implements FormStore {
     };
   }
 
-  async begin(siteId: string, serviceId: number, call: { kind: 'prepare'; request: string; clientId?: number } | { kind: 'revise' }): Promise<void> {
+  async begin(siteId: string, serviceId: number, call: { kind: 'prepare'; request: string; clientId: number } | { kind: 'revise' }): Promise<void> {
     if (call.kind === 'revise') {
       await this.pool.query(`UPDATE starter_previews SET call_kind = 'revise', call_state = 'working' WHERE site_id = $1`, [siteId]);
       return;
@@ -117,7 +121,7 @@ export class PgFormStore implements FormStore {
         `INSERT INTO starter_previews (site_id, service_id, call_kind, call_state, last_request, last_client, expires_at) VALUES ($1, $2, 'prepare', 'working', $3, $4, ${LIFE})
          ON CONFLICT (site_id) DO UPDATE SET service_id = EXCLUDED.service_id, call_kind = 'prepare', call_state = 'working', last_request = EXCLUDED.last_request, last_client = EXCLUDED.last_client,
            expires_at = CASE WHEN starter_previews.draft_id IS NULL THEN EXCLUDED.expires_at ELSE starter_previews.expires_at END`,
-        [siteId, serviceId, call.request, call.clientId ?? null],
+        [siteId, serviceId, call.request, call.clientId],
       );
     });
   }
@@ -131,8 +135,9 @@ export class PgFormStore implements FormStore {
       const r = await c.query(
         `UPDATE starter_previews SET call_state = 'ready', draft_id = $3, request = $4, client_id = $5, revision = $6, facts = $7, given = $8, draft_kind = $9, design_updated = $10,
            base_release = $11, changes_used = $12, proposal = NULL, published = NULL, expires_at = ${LIFE}
-         WHERE site_id = $1 AND NOT EXISTS (SELECT 1 FROM starter_forgets WHERE service_id = $2 AND at >= $13)`,
-        [siteId, serviceId, d.draftId, d.request, d.clientId ?? null, d.revision, json(d.facts), json(d.given), d.kind, d.designUpdated, d.baseRelease, d.changesUsed, startedAt],
+         WHERE site_id = $1 AND NOT EXISTS (SELECT 1 FROM starter_forgets WHERE service_id = $2 AND at >= $13)
+           AND last_request = CASE WHEN $6 = 1 THEN $4 ELSE last_request END AND ($6 = 1 OR (draft_id = $3 AND revision = $6 - 1))`,
+        [siteId, serviceId, d.draftId, d.request, d.clientId, d.revision, json(d.facts), json(d.given), d.kind, d.designUpdated, d.baseRelease, d.changesUsed, startedAt],
       );
       if (!r.rowCount) return false;
       const paths = [...files.keys()];
@@ -146,8 +151,8 @@ export class PgFormStore implements FormStore {
     });
   }
 
-  async ask(siteId: string, draftId: string, proposal: Proposal): Promise<boolean> {
-    const r = await this.pool.query(`UPDATE starter_previews SET proposal = $3, call_state = 'ready', expires_at = ${LIFE} WHERE site_id = $1 AND draft_id = $2`, [siteId, draftId, json(proposal)]);
+  async ask(siteId: string, draftId: string, revision: number, proposal: Proposal | null): Promise<boolean> {
+    const r = await this.pool.query(`UPDATE starter_previews SET proposal = $4, call_state = 'ready', expires_at = ${LIFE} WHERE site_id = $1 AND draft_id = $2 AND revision = $3`, [siteId, draftId, revision, proposal && json(proposal)]);
     return (r.rowCount ?? 0) > 0;
   }
 
@@ -173,9 +178,10 @@ export class MemoryFormStore implements FormStore {
     const r = this.rows.get(siteId);
     return r ? structuredClone({ ...r, content: undefined } as FormRow) : null;
   }
-  async begin(siteId: string, serviceId: number, call: { kind: 'prepare'; request: string; clientId?: number } | { kind: 'revise' }) {
-    const r = this.rows.get(siteId) ?? { serviceId, callKind: call.kind, callState: 'working' as const, changesUsed: 0, content: new Map() };
-    this.rows.set(siteId, { ...r, callKind: call.kind, callState: 'working', ...(call.kind === 'prepare' ? { lastRequest: call.request, lastClient: call.clientId } : {}) });
+  async begin(siteId: string, serviceId: number, call: { kind: 'prepare'; request: string; clientId: number } | { kind: 'revise' }) {
+    const r = this.rows.get(siteId);
+    if (call.kind === 'prepare') this.rows.set(siteId, { changesUsed: 0, content: new Map(), ...r, serviceId, callKind: 'prepare', callState: 'working', lastRequest: call.request, lastClient: call.clientId });
+    else if (r) this.rows.set(siteId, { ...r, callKind: 'revise', callState: 'working' });
   }
   async end(siteId: string, state: 'ready' | 'failed') {
     const r = this.rows.get(siteId);
@@ -184,15 +190,15 @@ export class MemoryFormStore implements FormStore {
   async save(siteId: string, serviceId: number, d: FormDraft, files: Map<string, Buffer>, startedAt: Date) {
     const r = this.rows.get(siteId);
     const f = this.forgets.get(serviceId);
-    if (!r || (f && f >= startedAt)) return false;
+    if (!r || (f && f >= startedAt) || (d.revision === 1 ? r.lastRequest !== d.request : r.draft?.draftId !== d.draftId || r.draft.revision !== d.revision - 1)) return false;
     const { proposal: _p, ...draft } = structuredClone(d);
     this.rows.set(siteId, { ...r, callState: 'ready', changesUsed: d.changesUsed, draft: { ...draft, expiresAt: new Date(Date.now() + FORM_DRAFT_DAYS * 86_400_000) }, published: undefined, content: new Map(files) });
     return true;
   }
-  async ask(siteId: string, draftId: string, proposal: Proposal) {
+  async ask(siteId: string, draftId: string, revision: number, proposal: Proposal | null) {
     const r = this.rows.get(siteId);
-    if (r?.draft?.draftId !== draftId) return false;
-    r.draft.proposal = structuredClone(proposal);
+    if (r?.draft?.draftId !== draftId || r.draft.revision !== revision) return false;
+    r.draft.proposal = structuredClone(proposal) ?? undefined;
     r.callState = 'ready';
     return true;
   }

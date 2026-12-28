@@ -455,8 +455,8 @@ const MIGRATIONS: { id: string; sql: string }[] = [
         call_kind       text NOT NULL CHECK (call_kind IN ('prepare', 'revise')),
         call_state      text NOT NULL CHECK (call_state IN ('working', 'ready', 'failed')),
         -- The newest prepare, whatever became of it.
-        last_request    text,
-        last_client     integer,
+        last_request    text NOT NULL,
+        last_client     integer NOT NULL,
         draft_id        uuid UNIQUE,
         -- The prepare that made the current draft.
         request         text,

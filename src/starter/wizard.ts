@@ -6,10 +6,10 @@ import { chooseTemplate } from './choose.js';
 import type { BudgetAlert, Drafter, FormCall } from './draft.js';
 import { cappedCall, type HelperSettings } from './helpers.js';
 import type { DraftProvider } from './providers.js';
-import { applyChanges, buildRevise, phrases, readRevise, REPLY, revisedReply, staleTexts, type Applied } from './revise.js';
-import { bookkeepingFailed, hasText, onlyLanguages, StarterError, type ServiceLock, type StarterResult, type StarterSiteService, type StarterStore } from './site.js';
+import { applyChanges, buildRevise, phrases, readRevise, REPLY, revisedReply, staleTexts, type Applied, type Revision } from './revise.js';
+import { bookkeepingFailed, hasText, onlyLanguages, StarterError, type ServiceLock, type StarterSiteService, type StarterStore } from './site.js';
 import type { Facts, GivenSlots, Lang, Renderer } from './templates.js';
-import { newId, type Changes, type FormDraft, type FormRow, type FormStore, type Published } from './wizardstore.js';
+import { newId, type Changes, type FormDraft, type FormRow, type FormStore } from './wizardstore.js';
 
 /**
  * The client area's website form (docs/ARCHITECTURE.md, "Website form drafts"): prepare a draft without publishing,
@@ -36,6 +36,7 @@ export interface FormDeps {
   store: FormStore;
   /** The starter store: clock, forgets and the site's status. */
   sites: Pick<StarterStore, 'now' | 'siteActive'>;
+  /** The service's lock, counted apart from publishes: drafts wait for the AI, and must not make publishes busy. */
   lock: ServiceLock;
   link: (siteId: string, draftId: string) => Promise<{ url: string; expiresAt: Date }>;
   /** When the starter release `id` was published (its year is in the footer). */
@@ -47,6 +48,7 @@ export interface FormDeps {
 export type WithFs = <T>(fn: (fs: SiteFs) => Promise<T>) => Promise<T>;
 
 type Answer = Record<string, unknown>;
+type Current = FormDraft & { expiresAt: Date };
 
 /** Time for the call that picks the template, before the texts are written. */
 const CHOOSE_TIMEOUT_MS = 10_000;
@@ -54,19 +56,19 @@ const CHOOSE_TIMEOUT_MS = 10_000;
 export class StarterForm {
   constructor(private readonly d: FormDeps) {}
 
-  async prepare(i: { site: Site; withFs: WithFs; request: string; clientId?: number; facts?: Facts; choose: string[] }): Promise<Answer> {
+  async prepare(i: { site: Site; withFs: WithFs; request: string; clientId: number; facts?: Facts; choose: string[] }): Promise<Answer> {
     this.available();
     const { site } = i;
     return this.d.lock(site.serviceId, async () => {
       // The same request again (its answer was lost): the first one's result, and no second AI call.
       const row = await this.d.store.get(site.id);
       if (row?.lastRequest === i.request) {
-        if (row.draft?.request === i.request && sameClient(row.draft, i.clientId)) return this.answer(site, row.draft);
+        if (row.draft?.request === i.request && row.draft.clientId === i.clientId) return this.answer(site, row.draft);
         throw new StarterError('prepare_failed', 'This prepare did not finish; send a new one');
       }
       const startedAt = await this.d.sites.now();
       await this.active(site);
-      await this.d.store.begin(site.id, site.serviceId, { kind: 'prepare', request: i.request, ...(i.clientId === undefined ? {} : { clientId: i.clientId }) });
+      await this.d.store.begin(site.id, site.serviceId, { kind: 'prepare', request: i.request, clientId: i.clientId });
       return this.ending(site, async () => {
         const now = await i.withFs((fs) => this.d.service.classify(site, fs, { light: true }));
         if (now.kind === 'changed' || (!i.facts && now.kind !== 'starter_unchanged')) {
@@ -76,7 +78,7 @@ export class StarterForm {
         const made = i.facts ? await this.write(site, i.facts, i.choose) : { facts: state!.facts, given: state!.given, kind: 'live' as const };
         const files = this.d.renderer.renderSite(made.facts, made.given);
         const draft: FormDraft = {
-          draftId: newId(), request: i.request, ...(i.clientId === undefined ? {} : { clientId: i.clientId }), revision: 1, ...made,
+          draftId: newId(), request: i.request, clientId: i.clientId, revision: 1, ...made,
           designUpdated: !i.facts && !(await this.asPublished(site, state!.releaseId, made, state!.files)),
           baseRelease: state?.releaseId ?? '',
           // Starting over is not a way to get more changes: the count goes on until the site is published.
@@ -118,7 +120,7 @@ export class StarterForm {
   }
 
   /** What the page needs after a reload or a lost answer. Reads the database only: no site access, no AI. */
-  async preview(site: Site, clientId?: number): Promise<Answer> {
+  async preview(site: Site, clientId: number): Promise<Answer> {
     this.available();
     let row = await this.d.store.get(site.id);
     // Working without the service's lock: read again (it may have just ended), else the connector stopped meanwhile.
@@ -126,13 +128,13 @@ export class StarterForm {
       row = await this.d.store.get(site.id);
       if (row?.callState === 'working') row = { ...row, callState: 'failed' };
     }
-    if (!row || (row.lastClient !== undefined && clientId !== undefined && row.lastClient !== clientId)) return { ok: true, exists: false, state: 'ready' };
-    const call = { state: row.callState, ...(row.callState === 'failed' ? { failed_action: row.callKind } : {}), ...(row.lastRequest ? { last_request: row.lastRequest } : {}) };
-    if (!row.draft || !sameClient(row.draft, clientId)) return { ok: true, exists: false, ...call };
+    if (!row || (row.lastClient !== clientId && row.draft?.clientId !== clientId)) return { ok: true, exists: false, state: 'ready' };
+    const call = { state: row.callState, ...(row.callState === 'failed' ? { failed_action: row.callKind } : {}), last_request: row.lastRequest };
+    if (!row.draft || row.draft.clientId !== clientId) return { ok: true, exists: false, ...call };
     return { ...(await this.answer(site, row.draft, row.callState !== 'working')), ...call, exists: true };
   }
 
-  async revise(i: { site: Site; clientId?: number; draftId: string; revision: number; lang: Lang } & ({ message: string } | { proposalId: string; accept: string[] })): Promise<Answer> {
+  async revise(i: { site: Site; clientId: number; draftId: string; revision: number; lang: Lang } & ({ message: string } | { proposalId: string; accept: string[] })): Promise<Answer> {
     this.available();
     const { site, lang } = i;
     return this.d.lock(site.serviceId, async () => {
@@ -152,28 +154,40 @@ export class StarterForm {
         const out = await cappedCall(this.ai(this.d.ai.timeoutMs), { serviceId: site.serviceId, kind: 'revise', round: cur.revision + 1 }, req);
         if (out.outcome === 'service_cap') throw new StarterError('cap', 'The changes by message for this site are used up; the draft can still be published');
         if (!out.json) return this.nothing(cur, REPLY[lang].unavailable);
-        const r = readRevise(this.d.renderer, cur.facts, cur.given, i.message, out.json, lang);
+        let r: Revision;
+        try {
+          r = readRevise(this.d.renderer, cur.facts, cur.given, i.message, out.json);
+        } catch (e) {
+          out.done('rejected'); // the call was made: its cost is recorded whatever the answer looks like
+          bookkeepingFailed('starter_revise_unreadable', site.serviceId, new Error((e as Error).name));
+          return this.nothing(cur, REPLY[lang].nothing);
+        }
         out.done(r.rejected && !r.proposed.length && !phrases(r.changes, [], lang).length ? 'rejected' : 'ai');
         const counts = phrases(r.changes, [], lang).length > 0;
         if (counts && left <= 0) {
           if (!r.proposed.length) throw new StarterError('cap', 'The changes included with this draft are used up; it can still be published');
-          r.changes = { texts: [] };
+          r.changes = { texts: [], ...(r.changes.itemsSecond ? { itemsSecond: r.changes.itemsSecond } : {}) };
+          r.notDone = REPLY[lang].noneLeft;
         }
+        const note = r.notDone || (r.rejected ? REPLY[lang].partly : '');
         if (r.proposed.length) {
           const proposal = { id: newId(), proposed: r.proposed, waiting: r.changes };
-          if (!(await this.d.store.ask(site.id, cur.draftId, proposal))) throw new StarterError('draft_gone', 'The draft is gone');
-          return { ok: true, outcome: 'confirm', draft_id: cur.draftId, revision: cur.revision, proposal_id: proposal.id, proposed: proposal.proposed, reply: [REPLY[lang].confirm, r.notDone].filter(Boolean).join(' '), changes_left: Math.max(0, left), hidden_sections: [] };
+          if (!(await this.d.store.ask(site.id, cur.draftId, cur.revision, proposal))) throw new StarterError('draft_gone', 'The draft is gone');
+          return { ok: true, outcome: 'confirm', draft_id: cur.draftId, revision: cur.revision, proposal_id: proposal.id, proposed: proposal.proposed, reply: [REPLY[lang].confirm, note].filter(Boolean).join(' '), draft_expires_at: cur.expiresAt, changes_left: Math.max(0, left), hidden_sections: [] };
         }
         if (!counts) return this.nothing(cur, r.notDone || REPLY[lang].nothing);
-        return this.change(site, cur, r.changes, [], lang, startedAt, r.notDone || (r.rejected ? REPLY[lang].partly : ''));
+        return this.change(site, cur, r.changes, [], lang, startedAt, note);
       });
     });
   }
 
   /** Applies changes and accepted facts as a new revision. */
-  private async change(site: Site, cur: FormDraft, changes: Changes, accepted: { path: string; to: unknown }[], lang: Lang, startedAt: Date, note: string): Promise<Answer> {
+  private async change(site: Site, cur: Current, changes: Changes, accepted: { path: string; to: unknown }[], lang: Lang, startedAt: Date, note: string): Promise<Answer> {
     const counts = phrases(changes, [], lang).length > 0;
-    if (!counts && !accepted.length) return this.nothing(cur, REPLY[lang].kept);
+    if (!counts && !accepted.length) {
+      await this.d.store.ask(site.id, cur.draftId, cur.revision, null); // answered: the question must not come back
+      return this.nothing(cur, REPLY[lang].kept);
+    }
     let next: Applied;
     try {
       next = applyChanges(this.d.renderer, cur.facts, cur.given, changes, accepted);
@@ -192,51 +206,55 @@ export class StarterForm {
       const written = await this.texts(site, facts, 'revise', cur.revision + 1);
       rewritten = written.kind === 'ai';
       // Without new texts, the ones both templates share stay.
-      facts = written.kind === 'ai' ? written.facts : { ...facts, photo: written.facts.photo };
+      // A language whose texts failed keeps its old ones too: a change never drops a language.
+      facts = { ...facts, photo: written.facts.photo };
       if (written.kind === 'ai') {
         // Texts asked for in the same message win over the newly written ones.
         const slots = new Set(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => s.id));
-        given = written.given;
+        given = { ...given, ...written.given };
         for (const t of changes.texts) if (slots.has(t.slot) && facts.languages.includes(t.lang)) (given[t.lang] ??= {})[t.slot] = t.text;
       }
       kind = Object.values(given).some(hasText) ? 'ai' : 'plain';
     } else if (kind !== 'live' || counts) kind = Object.values(given).some(hasText) ? 'ai' : 'plain';
     const files = this.d.renderer.renderSite(facts, given);
-    const { proposal: _closed, ...draft } = cur;
+    const { proposal: _closed, expiresAt: _old, ...draft } = cur;
     const saved = await this.save(site, { ...draft, facts, given, kind, revision: cur.revision + 1, changesUsed: cur.changesUsed + (counts ? 1 : 0) }, files, startedAt);
-    const changed = phrases({ ...changes, texts: [...changes.texts, ...stale] }, accepted.map((a) => a.path), lang);
+    const { photo, ...others } = changes;
+    const changed = phrases({ ...others, ...(photo && photo === facts.photo ? { photo } : {}), texts: [...changes.texts, ...stale] }, accepted.map((a) => a.path), lang);
     return { ...saved, outcome: 'changed', changed, reply: revisedReply(lang, changed, [rewritten ? REPLY[lang].rewritten : '', note]) };
   }
 
   /** Nothing changed: the draft and its open question stay as they are, and no change is used up. */
-  private async nothing(cur: FormDraft, reply: string): Promise<Answer> {
-    return { ok: true, outcome: 'nothing', draft_id: cur.draftId, revision: cur.revision, reply, changes_left: this.left(cur), hidden_sections: [] };
+  private async nothing(cur: Current, reply: string): Promise<Answer> {
+    return { ok: true, outcome: 'nothing', draft_id: cur.draftId, revision: cur.revision, reply, draft_expires_at: cur.expiresAt, changes_left: this.left(cur), hidden_sections: [] };
   }
 
-  async publishDraft(i: { site: Site; withFs: WithFs; clientId?: number; draftId: string; revision: number }): Promise<{ answer: Answer; result?: StarterResult; facts?: Facts }> {
+  async publishDraft(i: { site: Site; withFs: WithFs; clientId: number; draftId: string; revision: number }): Promise<Answer> {
     this.available();
     const { site } = i;
     const before = (await this.d.store.get(site.id))?.published;
-    if (before && before.draftId === i.draftId && before.revision === i.revision && sameClient(before, i.clientId)) return { answer: before.answer };
-    let facts: Facts | undefined;
-    const r = await i.withFs((fs) =>
+    if (before && before.draftId === i.draftId && before.revision === i.revision && before.clientId === i.clientId) return before.answer;
+    let answer: Answer = {};
+    await i.withFs((fs) =>
       this.d.service.publish({
         site,
         fs,
         prepared: async () => {
           const cur = this.current(await this.d.store.get(site.id), i);
-          facts = cur.facts;
           const files = await this.d.store.files(site.id, cur.draftId);
           if (!files.has('index.html')) throw new StarterError('draft_gone', 'The draft is gone');
           return { facts: cur.facts, given: cur.given, files, baseRelease: cur.baseRelease };
         },
+        // Still under the lock, so no change to the draft can come in between.
+        live: async (r) => {
+          answer = { ok: true, release_id: r.releaseId, release_number: r.releaseNumber, draft: r.draft, url: r.url, languages: r.languages };
+          const note = () => this.d.store.published(site.id, site.serviceId, { draftId: i.draftId, revision: i.revision, clientId: i.clientId, answer });
+          // The site is live: a failure to note it is tried once more and logged, never reported as a failed publish.
+          await note().catch(note).catch((e: Error) => bookkeepingFailed('starter_form_publish_note_failed', site.serviceId, e));
+        },
       }),
     );
-    const answer: Answer = { ok: true, release_id: r.releaseId, release_number: r.releaseNumber, draft: r.draft, url: r.url, languages: r.languages };
-    const done: Published = { draftId: i.draftId, revision: i.revision, ...(i.clientId === undefined ? {} : { clientId: i.clientId }), answer };
-    // The site is live: a failure to note it is logged, never reported as a failed publish.
-    await this.d.store.published(site.id, site.serviceId, done).catch((e: Error) => bookkeepingFailed('starter_form_publish_note_failed', site.serviceId, e));
-    return { answer, result: r, ...(facts ? { facts } : {}) };
+    return answer;
   }
 
   private available(): void {
@@ -248,9 +266,9 @@ export class StarterForm {
   }
 
   /** The draft the caller means, or draft_gone / draft_changed. */
-  private current(row: FormRow | null, i: { draftId: string; revision: number; clientId?: number }): FormDraft {
+  private current(row: FormRow | null, i: { draftId: string; revision: number; clientId: number }): Current {
     const cur = row?.draft;
-    if (!cur || cur.draftId !== i.draftId || !sameClient(cur, i.clientId)) throw new StarterError('draft_gone', 'The draft expired, was replaced or was published');
+    if (!cur || cur.draftId !== i.draftId || cur.clientId !== i.clientId) throw new StarterError('draft_gone', 'The draft expired, was replaced or was published');
     if (cur.revision !== i.revision) throw new StarterError('draft_changed', 'The draft has a newer revision');
     return cur;
   }
@@ -271,6 +289,7 @@ export class StarterForm {
 
   private async save(site: Site, draft: FormDraft, files: Map<string, Buffer>, startedAt: Date): Promise<Answer> {
     if (!(await this.d.store.save(site.id, site.serviceId, draft, files, startedAt))) {
+      if (await this.d.store.get(site.id)) throw new StarterError('draft_changed', 'Something newer took the place of this change');
       throw new StarterError('site_frozen', 'The service was terminated or changed owner while the draft was made');
     }
     const saved = (await this.d.store.get(site.id))?.draft;
@@ -301,6 +320,3 @@ export class StarterForm {
     };
   }
 }
-
-/** A draft made for one client is never shown to, changed or published by another (the service may have a new owner). */
-const sameClient = (d: { clientId?: number }, clientId?: number) => d.clientId === undefined || clientId === undefined || d.clientId === clientId;

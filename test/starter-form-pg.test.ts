@@ -14,7 +14,7 @@ import { PgStarterStore, pgServiceLock } from '../src/starter/site.js';
 import { loadRenderer } from '../src/starter/templates.js';
 import type { StarterForm } from '../src/starter/wizard.js';
 import { newId, PgFormStore, type FormDraft } from '../src/starter/wizardstore.js';
-import { DOMAIN, facts, formSuite, REQ } from './fixtures/starter/formsuite.js';
+import { CLIENT, DOMAIN, facts, formSuite, REQ } from './fixtures/starter/formsuite.js';
 
 const DB = process.env.TEST_DATABASE_URL ?? 'postgres://postgres:devonly@127.0.0.1:54329/connector';
 const schema = `t_${randomBytes(6).toString('hex')}`;
@@ -59,8 +59,8 @@ describe('website form drafts (Postgres)', () => {
     await addSite({ id: site, serviceId });
     const store = new PgFormStore(pool);
     const starter = new PgStarterStore(pool);
-    await store.begin(site, serviceId, { kind: 'prepare', request: REQ(1) });
-    const d: FormDraft = { draftId: newId(), request: REQ(1), revision: 1, facts, given: {}, kind: 'plain', designUpdated: false, baseRelease: '', changesUsed: 0 };
+    await store.begin(site, serviceId, { kind: 'prepare', request: REQ(1), clientId: CLIENT });
+    const d: FormDraft = { draftId: newId(), request: REQ(1), clientId: CLIENT, revision: 1, facts, given: {}, kind: 'plain', designUpdated: false, baseRelease: '', changesUsed: 0 };
     expect(await store.save(site, serviceId, d, new Map([['index.html', Buffer.from(content)], ['old.txt', Buffer.from('x')]]), await starter.now())).toBe(true);
     return { site, store, starter, d, url: (await preview.createFormLink(site, d.draftId)).url };
   }
@@ -105,7 +105,7 @@ describe('website form drafts (Postgres)', () => {
     const a = await draft(9005);
     const startedAt = await a.starter.now();
     await a.starter.forgetService(9005);
-    await a.store.begin(a.site, 9005, { kind: 'prepare', request: REQ(2) });
+    await a.store.begin(a.site, 9005, { kind: 'prepare', request: REQ(2), clientId: CLIENT });
     expect(await a.store.save(a.site, 9005, a.d, new Map([['index.html', Buffer.from('x')]]), startedAt)).toBe(false);
     expect((await a.store.get(a.site))?.draft).toBeUndefined();
 
@@ -139,7 +139,7 @@ describe('website form calls over HTTP', () => {
     const got: Record<string, unknown>[] = [];
     const take = (name: string) => async (i: Record<string, unknown>) => {
       got.push({ name, ...i, site: undefined, withFs: undefined });
-      return name === 'publishDraft' ? { answer: { ok: true } } : { ok: true, revision: 1 };
+      return { ok: true, revision: 1 };
     };
     const form = { prepare: take('prepare'), revise: take('revise'), publishDraft: take('publishDraft'), preview: async (_s: Site, clientId?: number) => ({ ok: true, exists: false, clientId }) } as unknown as StarterForm;
     const site = { id: 's', serviceId: 1, domain: DOMAIN, status: 'active', kind: 'main', protectedDirs: [] } as unknown as Site;
@@ -159,18 +159,20 @@ describe('website form calls over HTTP', () => {
         { action: 'prepare', facts }, { action: 'prepare', facts, request: 'XYZ' }, { action: 'prepare', facts, request: REQ(1), choose: ['html'] }, { action: 'prepare', request: REQ(1), start: 'now' },
         { action: 'revise', draft_id: 'd', revision: 1 }, { action: 'revise', draft_id: 'd', revision: 1, message: 'x'.repeat(1001) }, { action: 'revise', draft_id: 'd', revision: 1, proposal_id: 'p' }, { action: 'revise', message: 'x' },
         { action: 'publish_draft', draft_id: 'd' },
-      ]) expect((await call(bad)).status, JSON.stringify(bad).slice(0, 80)).toBe(400);
+      ]) expect((await call({ client_id: 45, ...bad })).status, JSON.stringify(bad).slice(0, 80)).toBe(400);
+      // A draft is only for the client it was made for: a call that doesn't say who that is is refused.
+      for (const client_id of [undefined, '45', 0, 4.5, null]) for (const ok of [{ action: 'preview' }, { action: 'prepare', request: REQ(1), start: 'live' }, { action: 'publish_draft', draft_id: 'd', revision: 2 }, { action: 'revise', draft_id: 'd', revision: 2, message: 'x' }]) expect((await call({ ...ok, client_id })).status, `${ok.action} ${client_id}`).toBe(400);
       expect(got).toEqual([]);
-      expect((await call({ action: 'prepare', request: REQ(1), facts: { ...facts, languages: ['fr'] } })).json).toMatchObject({ error: 'bad_facts' });
+      expect((await call({ action: 'prepare', client_id: 45, request: REQ(1), facts: { ...facts, languages: ['fr'] } })).json).toMatchObject({ error: 'bad_facts' });
       expect((await call({ action: 'prepare', request: REQ(1), start: 'live', client_id: 45 })).status).toBe(200);
-      expect((await call({ action: 'revise', draft_id: 'd', revision: 2, message: 'quite el secreto', lang: 'en' })).status).toBe(200);
-      expect((await call({ action: 'revise', draft_id: 'd', revision: 2, proposal_id: 'p', accept: [] })).status).toBe(200);
-      expect((await call({ action: 'publish_draft', draft_id: 'd', revision: 2 })).status).toBe(200);
+      expect((await call({ action: 'revise', client_id: 45, draft_id: 'd', revision: 2, message: 'quite el secreto', lang: 'en' })).status).toBe(200);
+      expect((await call({ action: 'revise', client_id: 45, draft_id: 'd', revision: 2, proposal_id: 'p', accept: [] })).status).toBe(200);
+      expect((await call({ action: 'publish_draft', client_id: 45, draft_id: 'd', revision: 2 })).status).toBe(200);
       expect((await call({ action: 'preview', client_id: 45 })).json).toMatchObject({ exists: false, clientId: 45 });
-      expect((await call({ action: 'preview', registration: { account_id: 1, domain: 'otro.example' } })).json).toEqual({ ok: true, exists: false, state: 'ready' });
+      expect((await call({ action: 'preview', client_id: 45, registration: { account_id: 1, domain: 'otro.example' } })).json).toEqual({ ok: true, exists: false, state: 'ready' });
       expect(got).toMatchObject([
         { name: 'prepare', request: REQ(1), clientId: 45, choose: [] }, { name: 'revise', draftId: 'd', revision: 2, lang: 'en', message: 'quite el secreto' },
-        { name: 'revise', proposalId: 'p', accept: [] }, { name: 'publishDraft', draftId: 'd', revision: 2 },
+        { name: 'revise', proposalId: 'p', accept: [] }, { name: 'publishDraft', clientId: 45, draftId: 'd', revision: 2 },
       ]);
       expect(got[0]).not.toHaveProperty('facts');
       expect(lines.join('\n')).not.toContain('secreto');

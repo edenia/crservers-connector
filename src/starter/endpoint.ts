@@ -104,7 +104,7 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     };
 
     const formAction = FORM_ACTIONS.includes(String(action));
-    const clientId = Number.isInteger(j.client_id) && Number(j.client_id) > 0 ? Number(j.client_id) : undefined;
+    const clientId = Number(j.client_id);
     const lang = j.lang === 'en' ? 'en' : 'es';
     if (formAction) {
       if (!d.form) return fail('not_available', 'Website form drafts are not switched on here');
@@ -137,7 +137,8 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
     if (!site && action === 'preview') return void res.json({ ok: true, exists: false, state: 'ready' });
     if (!site && action === 'check') return void res.json({ ok: true, state: 'unknown' });
     if (!site) return fail('registration_failed', 'No deploy user registered for this site; send registration.site_setup');
-    if (kind) {
+    // Without protected_dirs the caller doesn't know the layout: the stored one stays, and is not marked as confirmed.
+    if (kind && reg.protected_dirs !== undefined) {
       await d.sites.setLayout(site.id, kind, dirs as string[]);
       site.kind = kind;
       site.protectedDirs = dirs as string[];
@@ -148,14 +149,13 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
       const withFs: WithFs = (fn) => withSiteFs(d, site.id, fn);
       const draftId = String(j.draft_id);
       const revision = Number(j.revision);
-      const who = clientId === undefined ? {} : { clientId };
       try {
         let answer: Record<string, unknown>;
         if (action === 'preview') answer = await form.preview(site, clientId);
-        else if (action === 'prepare') answer = await form.prepare({ site, withFs, ...who, request: String(j.request), ...(facts ? { facts } : {}), choose: Array.isArray(j.choose) ? j.choose.map(String) : [] });
-        else if (action === 'revise') answer = await form.revise({ site, ...who, draftId, revision, lang, ...(j.proposal_id === undefined ? { message: String(j.message) } : { proposalId: String(j.proposal_id), accept: (j.accept as unknown[]).map(String) }) });
+        else if (action === 'prepare') answer = await form.prepare({ site, withFs, clientId, request: String(j.request), ...(facts ? { facts } : {}), choose: Array.isArray(j.choose) ? j.choose.map(String) : [] });
+        else if (action === 'revise') answer = await form.revise({ site, clientId, draftId, revision, lang, ...(j.proposal_id === undefined ? { message: String(j.message) } : { proposalId: String(j.proposal_id), accept: (j.accept as unknown[]).map(String) }) });
         else {
-          answer = (await form.publishDraft({ site, withFs, ...who, draftId, revision })).answer;
+          answer = await form.publishDraft({ site, withFs, clientId, draftId, revision });
           d.support?.record({ kind: 'starter_site', ok: true, serviceId, siteIds: [site.id] });
         }
         // Never the facts, the texts or the message.
@@ -164,7 +164,7 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
       } catch (e) {
         if (e instanceof StarterError) return fail(e.code, e.detail, [site.id]);
         console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_form_error', service_id: serviceId, action, error: (((e as Error).cause as Error | undefined) ?? (e as Error)).message.slice(0, 200) }));
-        return fail(action === 'publish_draft' ? 'publish_failed' : 'prepare_failed', 'Unexpected error; nothing on the live site changed because of it', [site.id]);
+        return fail(action === 'publish_draft' ? 'publish_failed' : 'prepare_failed', action === 'publish_draft' ? 'Unexpected error; check the site before trying again' : 'Unexpected error; the live site was not touched', [site.id]);
       }
     }
 
@@ -203,6 +203,8 @@ export function starterSiteEndpoint(d: StarterEndpointDeps) {
 
 /** What is missing or wrong in a website-form call, or null. */
 function formProblem(action: string, j: Record<string, unknown>): string | null {
+  // A draft is only for the client it was made for, so the call must say who that is.
+  if (typeof j.client_id !== 'number' || !Number.isInteger(j.client_id) || j.client_id <= 0) return `${action} needs client_id, a positive whole number`;
   if (action === 'preview') return null;
   if (action === 'prepare') {
     if (typeof j.request !== 'string' || !/^[0-9a-f]{16}$/.test(j.request)) return 'prepare needs request: 16 lowercase hex characters';

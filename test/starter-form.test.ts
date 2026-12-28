@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { templateByWords } from '../src/starter/choose.js';
-import { buildRevise } from '../src/starter/revise.js';
+import { buildRevise, readRevise } from '../src/starter/revise.js';
 import { MemoryStarterStore, memoryServiceLock } from '../src/starter/site.js';
 import { loadRenderer, type Facts } from '../src/starter/templates.js';
 import { MemoryFormStore } from '../src/starter/wizardstore.js';
@@ -30,6 +30,30 @@ describe('what the AI is sent for a change', () => {
     expect(q.user.match(/<\/owner_message>/g)).toHaveLength(1);
     for (const v of Object.values(facts.contact!)) expect(q.user).not.toContain(v);
     expect(q.user).toContain('"contact_channels"');
+  });
+});
+
+describe('facts said in the texts', () => {
+  const week = ['mon', 'tue', 'wed', 'thu', 'fri'] as const;
+  const f = { ...facts, hours: [{ days: [...week], open: '08:00', close: '15:00' }] } as Facts;
+  const json = (more: object) => ({ texts: [], facts: [], hours: [], social: [], items: [], items_second: [], ...more });
+  it('finds an old closing time written as people write it', async () => {
+    const r = await loadRenderer();
+    const v = readRevise(r, f, { es: { 'contact.lead': 'Abrimos hasta las 3.' } }, 'cerramos a las 5', json({ hours_changed: true, hours: [{ days: [...week], open: '08:00', close: '17:00' }] }));
+    expect(v.proposed.map((p) => p.path)).toEqual(['hours', 'texts.es.contact.lead']);
+  });
+  it('does not ask about a list that is the same, in whatever order the database gives its keys', async () => {
+    const social = [{ url: 'https://www.facebook.com/ejemplo', network: 'facebook' }];
+    expect(readRevise(await loadRenderer(), { ...facts, social } as Facts, {}, 'x', json({ social_changed: true, social })).proposed).toEqual([]);
+  });
+  it('knows which ways to get in touch the business has', async () => {
+    const r = await loadRenderer();
+    const text = 'Con gusto le atendemos por WhatsApp.';
+    const ask = (x: Facts) => readRevise(r, x, {}, 'cambie el texto', json({ texts: [{ lang: 'es', slot: 'contact__lead', text, follows_fact: false }] })).changes.texts;
+    expect(ask(facts)).toHaveLength(1);
+    expect(ask({ ...facts, contact: { phone: facts.contact!.phone } } as Facts)).toEqual([]);
+    const gone = readRevise(r, facts, { es: { 'contact.lead': text } }, 'quite el WhatsApp', json({ facts: [{ path: 'contact.whatsapp', value: '' }] }));
+    expect(gone.proposed.map((p) => p.path)).toContain('texts.es.contact.lead');
   });
 });
 

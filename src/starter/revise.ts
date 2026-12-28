@@ -1,9 +1,9 @@
 import { block, plainRequest } from './helpers.js';
 import { factStrings, type Facts, type GivenSlots, type Lang, type Renderer, type SlotSpec } from './templates.js';
 import type { DraftRequest } from './prompt.js';
-import { shownSlots, slotKey } from './prompt.js';
+import { contactChannels, knownFacts, shownSlots, slotKey } from './prompt.js';
 import { stripMarkup } from './sanitize.js';
-import { checkText, indexFacts } from './validate.js';
+import { checkText, clockForms, indexFacts, indexForKept } from './validate.js';
 import type { Changes } from './wizardstore.js';
 
 /**
@@ -25,7 +25,8 @@ export const REPLY = {
     nothing: 'No hice ningún cambio. Puedo cambiar los textos, el tipo de diseño, la foto de portada, el color y los datos de su negocio. Escríbame qué quiere cambiar.',
     unavailable: 'En este momento no puedo hacer cambios. Su borrador sigue igual y puede publicarlo.',
     kept: 'Dejé todo como estaba.',
-    partly: 'Una parte no la pude aplicar porque incluía datos que usted no me ha dado.',
+    partly: 'Una parte no la pude aplicar. Escríbala de otra forma, con los datos completos.',
+    noneLeft: 'Ya usó los cambios incluidos, así que solo puedo corregir datos; lo demás de su mensaje no lo cambié.',
     rewritten: 'Con el nuevo diseño, los textos se escribieron de nuevo. Revíselos, por favor.',
     done: 'Listo. Cambié',
   },
@@ -34,7 +35,8 @@ export const REPLY = {
     nothing: 'I made no changes. I can change the texts, the type of design, the cover photo, the color and your business details. Tell me what you want to change.',
     unavailable: 'I can\'t make changes right now. Your draft is still the same and you can publish it.',
     kept: 'I left everything as it was.',
-    partly: 'I could not apply one part because it had details you have not given me.',
+    partly: 'I could not apply one part. Please write it another way, with the full details.',
+    noneLeft: 'You have used the included changes, so I can only correct details; I did not change the rest of your message.',
     rewritten: 'With the new design, the texts were written again. Please check them.',
     done: 'Done. I changed',
   },
@@ -130,11 +132,16 @@ export interface Revision {
 }
 
 const digits = (s: string) => s.replace(/\D/g, '');
-const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/** Equal values, whatever the order of their keys (Postgres stores its own). */
+const stable = (v: unknown): string => JSON.stringify(v ?? null, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+const same = (a: unknown, b: unknown) => stable(a) === stable(b);
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+/** Words and numbers that carry a fact (short words are in every text). */
+const tokens = (s: string) => (s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length > 3 || /\d/.test(w));
 const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []) as Record<string, unknown>[];
 
 /** The model's answer, checked: only known fields, only values that come from the site or the message. */
-export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message: string, json: unknown, lang: Lang): Revision {
+export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message: string, json: unknown): Revision {
   const j = (json && typeof json === 'object' ? json : {}) as Record<string, unknown>;
   const tpl = r.loadTemplate(facts.template);
   const { slots, texts } = shownTexts(r, facts, given);
@@ -165,7 +172,7 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
   if (j.hours_changed === true) propose('hours', listOf(rows(j.hours).map((h) => ({ days: h.days, open: h.open, close: h.close }))));
   if (j.social_changed === true) {
     const now = new Set((facts.social ?? []).map((x) => x.url));
-    const social = rows(j.social).map((x) => ({ network: x.network, url: String(x.url ?? '') }));
+    const social = rows(j.social).map((x) => ({ network: x.network, url: str(x.url) }));
     const handle = (url: string) => url.split(/[?#]/)[0]!.split('/').filter(Boolean).at(-1)?.replace(/^@/, '').toLowerCase() ?? '';
     if (social.every((x) => now.has(x.url) || (handle(x.url) && said.includes(handle(x.url))))) propose('social', listOf(social));
     else out.rejected++;
@@ -174,15 +181,26 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
     const items = rows(j.items).map((x) => ({ name: stripMarkup(x.name), ...(stripMarkup(x.text) ? { text: stripMarkup(x.text) } : {}), ...(stripMarkup(x.price) ? { price: stripMarkup(x.price) } : {}) }));
     propose('items', listOf(items));
     const second = rows(j.items_second).map((x) => ({ name: stripMarkup(x.name), text: stripMarkup(x.text) }));
-    if (second.length === items.length && second.length && second.every((x) => x.name) && out.proposed.some((p) => p.path === 'items')) out.changes.itemsSecond = second;
+    if (second.length === items.length && second.length && out.proposed.some((p) => p.path === 'items')) out.changes.itemsSecond = second;
   }
 
   // Texts may use the facts, what the page already says, and the owner's own words in this message.
-  const idx = indexFacts({ ...facts, said: [message, ...Object.values(texts).flatMap((t) => Object.values(t!)), ...factStrings(out.proposed.map((p) => p.to))] });
+  const shown = Object.values(texts).flatMap((t) => Object.values(t!));
+  const newHours = out.proposed.find((p) => p.path === 'hours')?.to as Facts['hours'] | null | undefined;
+  const idx = indexFacts({ ...knownFacts(r, facts), said: [message, ...shown, ...factStrings(out.proposed.map((p) => p.to)), ...clockForms(newHours ?? undefined)] });
+  // All the item translations or none, as in the first draft.
+  const second = out.changes.itemsSecond;
+  if (second?.some((x) => !x.name || checkText(x.name, idx, facts.languages[1], { heading: true }) || (x.text && checkText(x.text, idx, facts.languages[1])))) {
+    delete out.changes.itemsSecond;
+    out.rejected++;
+  }
+  // A text that says a proposed value belongs to the question, whatever the model marked: declined, it must not stay.
+  const already = new Set(tokens([...factStrings(facts), ...clockForms(facts.hours), ...shown].join(' ')));
+  const proposedOnly = new Set(tokens([...factStrings(out.proposed.map((p) => p.to)), ...clockForms(newHours ?? undefined)].join(' ')).filter((w) => !already.has(w)));
   const byKey = new Map(slots.map((s) => [slotKey(s.id), s]));
   const seen = new Set<string>();
   for (const t of rows(j.texts)) {
-    const spec = byKey.get(String(t.slot));
+    const spec = byKey.get(str(t.slot));
     const l = facts.languages.find((x) => x === t.lang);
     if (!spec || !l || seen.has(`${l}.${spec.id}`)) continue;
     const text = stripMarkup(t.text);
@@ -190,7 +208,7 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
     if (text === from) continue;
     seen.add(`${l}.${spec.id}`);
     if ((spec.id === 'meta.title' && [...text].length > spec.max) || checkText(text, idx, l, { heading: spec.type === 'heading' })) out.rejected++;
-    else if (t.follows_fact === true && out.proposed.some((p) => !p.path.startsWith('texts.'))) out.proposed.push({ path: `texts.${l}.${spec.id}`, from, to: text });
+    else if ((t.follows_fact === true || tokens(text).some((w) => proposedOnly.has(w))) && out.proposed.some((p) => !p.path.startsWith('texts.'))) out.proposed.push({ path: `texts.${l}.${spec.id}`, from, to: text });
     else out.changes.texts.push({ lang: l, slot: spec.id, text });
   }
 
@@ -209,7 +227,7 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
   }
 
   const note = [...stripMarkup(j.not_done)].slice(0, 300).join('');
-  if (note && checkText(note, idx, lang) !== 'tuteo') out.notDone = note;
+  if (note && checkText(note, idx, 'es') !== 'tuteo') out.notDone = note;
   return out;
 }
 
@@ -254,10 +272,10 @@ export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Ch
   return { facts: r.validateFacts(f), given: g };
 }
 
-/** Written texts that agreed with the old facts and no longer agree with the new ones, with the plain wording for each. */
+/** Written texts that say something of the old facts that is not in the new ones, with the plain wording for each. */
 export function staleTexts(r: Renderer, before: Facts, after: Facts, given: GivenSlots): { lang: Lang; slot: string; text: string }[] {
   const tpl = r.loadTemplate(after.template);
-  const [old, now] = [indexFacts(before), indexFacts(after)];
+  const [old, now] = [knownFacts(r, before), knownFacts(r, after)];
   const out: { lang: Lang; slot: string; text: string }[] = [];
   for (const lang of after.languages) {
     const plain = r.fallbackSlots(tpl, after, lang);
@@ -265,7 +283,7 @@ export function staleTexts(r: Renderer, before: Facts, after: Facts, given: Give
       const t = given[lang]?.[s.id];
       if (typeof t !== 'string') continue;
       const heading = { heading: s.type === 'heading' };
-      if (!checkText(t, old, lang, heading) && checkText(t, now, lang, heading)) out.push({ lang, slot: s.id, text: String(plain[s.id] ?? '') });
+      if (checkText(t, indexForKept(t, old, now), lang, heading)) out.push({ lang, slot: s.id, text: String(plain[s.id] ?? '') });
     }
   }
   return out;

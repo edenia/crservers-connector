@@ -51,6 +51,21 @@ describe('bundled templates (v0.1.6)', () => {
     expect(after((f) => (f.business.description = 'Hacemos sillas nuevas.'))).toEqual([undefined, undefined]);
   });
 
+  it('on new facts, keeps what the owner or staff added to a text and drops what the old facts said', () => {
+    const facts = JSON.parse(readFileSync(new URL('general-full.json', DIR), 'utf8')) as Facts;
+    const tpl = r.loadTemplate('general');
+    const kept = (text: string, edit: (f: Facts) => void) => {
+      const f = structuredClone(facts);
+      edit(f);
+      return reuseTexts(r, tpl, { es: { 'contact.lead': text } }, facts, f).es?.['contact.lead'];
+    };
+    const [area, phone] = [(f: Facts) => void ((f.location!.area = 'Heredia'), (f.business.description = 'Reparamos muebles.')), (f: Facts) => void (f.contact!.phone = '+50622223333')];
+    expect(kept('Tenemos 10 parqueos.', area)).toBe('Tenemos 10 parqueos.');
+    expect(kept('Le atendemos en Santa Ana, con 10 parqueos.', area)).toBeUndefined();
+    expect(kept('Con gusto le atendemos por WhatsApp, con 10 parqueos.', (f) => void delete f.contact!.whatsapp)).toBeUndefined();
+    expect(kept(`Llame al ${facts.contact!.phone}.`, phone)).toBeUndefined();
+  });
+
   it('bundles all five templates', () => {
     expect(r.available().sort()).toEqual(['general', 'restaurante', 'servicios', 'tienda', 'turismo']);
     expect(r.pinned).toMatch(/^v0\.1\.6 \(2b9e382/);

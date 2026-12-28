@@ -5,10 +5,10 @@ import type { SiteEntry, SiteFs } from '../deploy/sitefs.js';
 import { isSkeletonPath, matchesSkeleton } from '../deploy/skeleton.js';
 import type { Site } from '../sites.js';
 import type { DraftLedger } from './budget.js';
-import { factsForDraft, shownSlots } from './prompt.js';
+import { knownFacts, shownSlots } from './prompt.js';
 import { stripMarkup } from './sanitize.js';
 import { inServiceTx } from './servicetx.js';
-import { checkText, indexFacts } from './validate.js';
+import { checkText, indexForKept } from './validate.js';
 import type { Drafter, DraftResult } from './draft.js';
 import { type Facts, type GivenSlots, type Lang, type LangTexts, type Renderer, type Template } from './templates.js';
 
@@ -288,7 +288,7 @@ export class StarterSiteService {
    */
   // The owner's "approve every publish" setting is for assistants' publishes; this one is the owner's own action in
   // the client area (or staff's, after talking to the client), so it publishes directly. Undo works as usual.
-  async publish(input: { site: Site; fs: SiteFs; staff?: boolean; given?: GivenSlots } & ({ facts: Facts; prepared?: undefined } | { facts?: undefined; prepared: () => Promise<PreparedSite> })): Promise<StarterResult> {
+  async publish(input: { site: Site; fs: SiteFs; staff?: boolean; given?: GivenSlots } & ({ facts: Facts; prepared?: undefined; live?: undefined } | { facts?: undefined; prepared: () => Promise<PreparedSite>; live: (r: StarterResult) => Promise<void> })): Promise<StarterResult> {
     const { site, fs } = input;
     if (site.status !== 'active') throw new StarterError('site_frozen', 'Publishing is paused for this service');
     return this.d.lock(site.serviceId, async (held) => {
@@ -411,7 +411,9 @@ export class StarterSiteService {
         await this.d.audit
           ?.add(site.id, input.staff ? STARTER_DRAFT_BY : 'owner', 'starter_site', { release: release.number, template: facts.template, template_version: tpl.manifest.version, languages: facts.languages, draft: usedAi ? 'ai' : 'plain', mode, staff: Boolean(input.staff) })
           .catch((e: Error) => bookkeepingFailed('starter_audit_failed', site.serviceId, e));
-        return { releaseId: release.id, releaseNumber: release.number, draft: usedAi ? 'ai' : 'plain', draftOutcome: outcome, url: `https://${site.domain}/`, mode, languages: facts.languages };
+        const result: StarterResult = { releaseId: release.id, releaseNumber: release.number, draft: usedAi ? 'ai' : 'plain', draftOutcome: outcome, url: `https://${site.domain}/`, mode, languages: facts.languages };
+        await input.live?.(result);
+        return result;
       } catch (e) {
         await this.d.core.discardDraft(draft.id, site.id).catch(() => undefined);
         if (e instanceof StarterError) throw e;
@@ -633,9 +635,8 @@ export function onlyLanguages(given: GivenSlots, langs: Lang[]): GivenSlots {
  */
 export function reuseTexts(r: Renderer, tpl: Template, given: GivenSlots, oldFacts: Facts, newFacts: Facts): GivenSlots {
   // Kept texts are checked again against the new facts: a text may mention a fact its slot doesn't list.
-  const idx = indexFacts(factsForDraft(r, newFacts, shownSlots(r, tpl, newFacts), true));
-  // A text that didn't pass the old facts either has something the owner asked for or staff wrote: keep it.
-  const before = indexFacts(factsForDraft(r, oldFacts, shownSlots(r, tpl, oldFacts), true));
+  // What a text says beyond the old facts (the owner asked for it in the website form, or staff wrote it) may stay.
+  const [before, after] = [knownFacts(r, oldFacts), knownFacts(r, newFacts)];
   // Prices never go to the draft, so a new price leaves its texts valid.
   const drafted = (f: Facts) => JSON.stringify((f.items ?? []).map(({ name, text }) => [name, text ?? '']));
   const itemsSame = drafted(oldFacts) === drafted(newFacts);
@@ -649,7 +650,7 @@ export function reuseTexts(r: Renderer, tpl: Template, given: GivenSlots, oldFac
     for (const [id, text] of Object.entries(g)) {
       if (id === 'items' || typeof text !== 'string') continue;
       const spec = ids.get(id);
-      if (spec && ['business.name', ...spec.facts].every(same) && (!checkText(text, idx, lang) || checkText(text, before, lang))) keep[id] = text;
+      if (spec && ['business.name', ...spec.facts].every(same) && !checkText(text, indexForKept(text, before, after), lang)) keep[id] = text;
     }
     if (g.items && itemsSame) keep.items = g.items;
     if (Object.keys(keep).length) out[lang] = keep;

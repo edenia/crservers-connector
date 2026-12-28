@@ -252,13 +252,18 @@ describe('POST /client-area/starter-site', () => {
     }
   });
 
-  it('keeps the stored folder layout when a call does not say which folders belong to other sites', async () => {
+  it('keeps the stored folder layout when a call does not send one', async () => {
     const reg = { account_id: 71, domain: DOMAIN, kind: 'main' };
     await call({ service_id: 71, action: 'check', registration: { ...reg, protected_dirs: ['tienda'], site_setup: setup() } });
     expect(sites.layouts.at(-1)).toEqual(['tienda']);
     const n = sites.layouts.length;
     await call({ service_id: 71, action: 'check', registration: reg });
+    await call({ service_id: 71, facts, registration: reg });
     expect(sites.layouts).toHaveLength(n);
+    // An empty list that is sent is an answer: no other sites.
+    await call({ service_id: 71, action: 'check', registration: { ...reg, protected_dirs: [] } });
+    expect(sites.layouts).toHaveLength(n + 1);
+    expect(sites.layouts.at(-1)).toEqual([]);
   });
 
   it('refuses a missing domain or service', async () => {

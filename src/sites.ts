@@ -96,11 +96,12 @@ export class SiteRepo {
   /**
    * Automatic setup: registers the site, or replaces its deploy credentials when the client area
    * created or reset the deploy user. Leaves a frozen site frozen (the lifecycle events decide that).
+   * `kind` is for a new site only: a known site's kind changes with its folders, in setLayout.
    */
   async upsertSetup(input: { serviceId: number; domain: string; kind?: SiteKind; ftpHost: string; ftpUser: string; ftpPassword: string }): Promise<Site> {
     const r = await this.pool.query(
       `INSERT INTO sites (id, service_id, domain, kind, ftp_host, ftp_user, ftp_password_enc) VALUES ($1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (service_id, domain) DO UPDATE SET kind = EXCLUDED.kind, ftp_host = EXCLUDED.ftp_host, ftp_user = EXCLUDED.ftp_user, ftp_password_enc = EXCLUDED.ftp_password_enc
+       ON CONFLICT (service_id, domain) DO UPDATE SET ftp_host = EXCLUDED.ftp_host, ftp_user = EXCLUDED.ftp_user, ftp_password_enc = EXCLUDED.ftp_password_enc
        RETURNING ${COLS}`,
       [randomUUID(), input.serviceId, input.domain.toLowerCase(), input.kind ?? 'main', input.ftpHost, input.ftpUser, seal(this.encryptionKey, input.ftpPassword)],
     );

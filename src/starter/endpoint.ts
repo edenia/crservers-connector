@@ -49,7 +49,7 @@ export interface StarterEndpointDeps {
 export const STARTER_BODY_LIMIT = '64kb';
 
 const KINDS: SiteKind[] = ['main', 'secondary', 'subdomain'];
-const STATUS: Record<string, number> = { not_placeholder: 409, bad_facts: 400, site_frozen: 409, busy: 409, publish_failed: 502, registration_failed: 502, draft_gone: 410, draft_changed: 409, cap: 409, not_available: 409, prepare_failed: 502 };
+const STATUS: Record<string, number> = { not_placeholder: 409, bad_facts: 400, site_frozen: 409, busy: 409, publish_failed: 502, registration_failed: 502, draft_gone: 410, draft_changed: 409, cap: 409, changes_used: 409, not_available: 409, prepare_failed: 502 };
 const FORM_ACTIONS = ['prepare', 'revise', 'preview', 'publish_draft'];
 
 export function starterSiteEndpoint(d: StarterEndpointDeps) {

@@ -177,7 +177,7 @@ export class StarterForm {
           r.changes = { texts: [], ...(r.changes.itemsSecond ? { itemsSecond: r.changes.itemsSecond } : {}) };
           r.notDone = REPLY[lang].noneLeft;
         }
-        const note = r.tooManyItems ? REPLY[lang].tooManyItems : r.notDone || (r.rejected ? REPLY[lang].partly : '');
+        const note = [r.tooManyItems ? REPLY[lang].tooManyItems : '', r.notDone || (r.rejected ? REPLY[lang].partly : '')].filter(Boolean).join(' ');
         if (r.proposed.length) {
           const proposal = { id: newId(), proposed: r.proposed, waiting: r.changes };
           const until = await this.d.store.ask(site.id, cur.draftId, cur.revision, proposal);
@@ -230,7 +230,7 @@ export class StarterForm {
       facts = { ...facts, photo: written.facts.photo };
       // With a new description, the texts of a language that couldn't be written anew may be about another business.
       const another = accepted.some((a) => a.path === 'business.description');
-      leftover = another && facts.languages.some((l) => !(written.kind === 'ai' && written.given[l]) && Object.values(given[l] ?? {}).some((t) => typeof t === 'string' && t));
+      leftover = another && facts.languages.some((l) => !(written.kind === 'ai' && written.given[l]) && Object.entries(given[l] ?? {}).some(([id, t]) => typeof t === 'string' && t && !fresh.has(`texts.${l}.${id}`)));
       if (written.kind === 'ai') {
         // Texts asked for in the same message win over the newly written ones.
         const slots = new Set(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => s.id));

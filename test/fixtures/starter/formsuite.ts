@@ -260,8 +260,31 @@ export function formSuite(stores: () => Promise<Stores>): void {
     const c = await w.revise(d, { color: '#1f3f6b', items_changed: true, items }, 'nueve mesas y azul');
     expect(c).toMatchObject({ outcome: 'changed', changed: ['el color'] });
     expect(c.reply).toContain('hasta 8');
+    const other = await w.revise(c, { items_changed: true, items, not_done: 'No puedo agregar un formulario.' }, 'nueve mesas y un formulario');
+    expect(other.reply).toMatch(/hasta 8.*formulario/);
     const eight = await w.revise(c, { items_changed: true, items: items.slice(1) }, 'ocho mesas');
     expect(eight).toMatchObject({ outcome: 'confirm' });
+  });
+
+  it('no changes left, a new phone, a color and too many items: the question says both things that were not done', async () => {
+    const w = await world({ changes: 1 });
+    const c = await w.revise(await w.prepare(1), { color: '#1f3f6b' });
+    const items = Array.from({ length: 9 }, () => ({ name: 'Mesa', text: '', price: '' }));
+    const q = await w.revise(c, { facts: [{ path: 'contact.phone', value: '+50622223333' }], color: '#7a2e52', items_changed: true, items }, 'teléfono 2222 3333, otro color y nueve mesas');
+    expect(q).toMatchObject({ outcome: 'confirm' });
+    expect(q.reply).toContain('hasta 8');
+    expect(q.reply).toContain('Ya usó los cambios incluidos');
+  });
+
+  it('no word about old texts when the message itself replaced them all', async () => {
+    const w = await world({ maxCalls: 3 }); // nothing left to write new texts
+    const own = { ...facts, languages: ['es'], items: undefined } as unknown as Facts;
+    const d = await w.prepare(1, { facts: own });
+    const value = 'Fabricamos sillas nuevas.';
+    const texts = w.r.loadTemplate((d.facts as Facts).template).manifest.slots.map((x) => ({ lang: 'es', slot: x.id.replace(/\./g, '__'), text: 'Sillas nuevas', follows_fact: false }));
+    const q = await w.revise(d, { template: 'tienda', texts, facts: [{ path: 'business.description', value }] }, value);
+    const c = await w.accept(q, (q.proposed as { path: string }[]).map((p) => p.path));
+    expect(c.reply).not.toContain('todavía pueden hablar');
   });
 
   it('another business and template without new texts: says that old texts may be left', async () => {

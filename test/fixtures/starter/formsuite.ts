@@ -343,6 +343,26 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(page).toContain('Texto escrito para products');
   });
 
+  it('another template: the wording of the items stays', async () => {
+    const w = await world({ changes: 9 });
+    const second = facts.items!.map((_, i) => ({ name: ['Large tables', 'Benches', 'Stools', 'Shelves'][i % 4]!, text: 'Exactly as the owner says it' }));
+    const items = facts.items!.map((x, i) => (i ? x : { ...x, name: 'Mesas grandes' })).map((x) => ({ name: x.name, text: x.text ?? '', price: x.price ?? '' }));
+    const q = await w.revise(await w.prepare(1), { template: 'tienda', items_changed: true, items, items_second: second }, 'hágalo como una tienda y ponga Mesas grandes');
+    const c = await w.accept(q, (q.proposed as { path: string }[]).map((p) => p.path));
+    expect(await w.page(c, 'en/index.html')).toContain('Exactly as the owner says it');
+  });
+
+  it('another template and another business in one message: nothing of the old one stays', async () => {
+    const w = await world({ changes: 9 });
+    const own = { ...facts, languages: ['es'], items: undefined, business: { ...facts.business, name: 'Taller', description: 'Reparamos camas viejas.' } } as unknown as Facts;
+    const d = await w.revise(await w.prepare(1, { facts: own }), { texts: [{ lang: 'es', slot: 'hero__lead', text: 'Dejamos las camas viejas como nuevas.', follows_fact: false }] });
+    expect(await w.page(d)).toContain('camas viejas como nuevas');
+    const value = 'Fabricamos sillas nuevas.';
+    const q = await w.revise(d, { template: 'tienda', facts: [{ path: 'business.description', value }] }, `Ya no reparamos camas. ${value} Otro diseño.`);
+    const c = await w.accept(q, (q.proposed as { path: string }[]).map((p) => p.path));
+    expect(await w.page(c)).not.toContain('camas');
+  });
+
   it('another template with a new description: accepted plain wording does not replace the newly written text', async () => {
     const w = await world({ changes: 9 });
     const own = { ...facts, languages: ['es'], business: { ...facts.business, description: 'Reparamos camas viejas en Alajuela.' } } as Facts;

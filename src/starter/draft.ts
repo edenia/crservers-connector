@@ -3,7 +3,7 @@ import { buildRequest, factsForDraft, shownSlots, type DraftRequest } from './pr
 import { ProviderError, type DraftProvider } from './providers.js';
 import { stripMarkup } from './sanitize.js';
 import type { Facts, GivenSlots, Lang, Renderer, SlotSpec, Template } from './templates.js';
-import { checkText, contradicts, indexFacts } from './validate.js';
+import { checkText, contradicts, fold, indexFacts } from './validate.js';
 
 /**
  * The AI first draft (docs/ARCHITECTURE.md, "Starter sites"): one per service, capped, validated, and never
@@ -183,13 +183,15 @@ export class StarterDrafter implements Drafter {
 
 /**
  * With two languages, a slot that says other numbers or emails in one than in the other is dropped in both. A version that
- * only leaves some out stays, and so does one that doesn't name the business or its area: each was checked on its own.
+ * only leaves some out stays: each was checked on its own. An English heading isn't checked for names (title case), so it
+ * goes when the Spanish one names the business or its area and it doesn't: it may name another place.
  */
 function crossCheck(given: GivenSlots, facts: Facts, slots: SlotSpec[]): number {
   const [a, b] = facts.languages as [Lang, Lang?];
   if (!b || !given[a] || !given[b]) return 0;
+  const names = [facts.business.name, facts.location?.area].filter((v): v is string => !!v && v.trim().length > 1).map((v) => fold(v.trim()));
   let n = 0;
-  for (const { id } of slots) {
+  for (const { id, type } of slots) {
     const x = given[a]![id];
     const y = given[b]![id];
     if (typeof x !== 'string' || typeof y !== 'string') continue;
@@ -197,6 +199,12 @@ function crossCheck(given: GivenSlots, facts: Facts, slots: SlotSpec[]): number 
       delete given[a]![id];
       delete given[b]![id];
       n++;
+    } else if (type === 'heading' && given.es && given.en) {
+      const [es, en] = [fold(String(given.es[id])), fold(String(given.en[id]))];
+      if (names.some((v) => es.includes(v) && !en.includes(v))) {
+        delete given.en[id];
+        n++;
+      }
     }
   }
   return n;

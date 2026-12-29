@@ -111,7 +111,8 @@ function factStringsHave(idx: FactIndex, domain: string): boolean {
 
 /** Whether two versions of a text each give a number or an email that the other doesn't (one that only says less is fine). */
 export function contradicts(x: string, y: string): boolean {
-  const said = (t: string) => new Set([...(t.match(/[^\s@]+@[^\s@]+/g) ?? []).map((e) => e.toLowerCase()), ...(t.replace(/[^\s@]+@[^\s@]+/g, ' ').match(/\d+/g) ?? [])]);
+  const said = (t: string) => new Set([...(t.match(/[^\s@]+@[^\s@]+/g) ?? []).map((e) => e.toLowerCase()), // "4 500", "4.500" and "4,500" are one number.
+    ...(t.replace(/[^\s@]+@[^\s@]+/g, ' ').replace(/(?<=\d)[\s.,](?=\d{3}(?!\d))/g, '').match(/\d+/g) ?? [])]);
   const [a, b] = [said(x), said(y)];
   return [...a].some((v) => !b.has(v)) && [...b].some((v) => !a.has(v));
 }

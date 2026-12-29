@@ -104,7 +104,7 @@ const TITLE_CHARS = 60;
 
 /**
  * Extra guidance for the page title, the link text in search results: the service, the area, " · ", the name. What
- * fits is decided here, not by the model, so both languages of a site mention the same facts (crossCheck).
+ * fits is decided here, not by the model, so both languages of a site mention the same facts.
  */
 export function titleHint(facts: Facts, max: number): string {
   const SERVICE = 7; // least room for a service ("Dental")

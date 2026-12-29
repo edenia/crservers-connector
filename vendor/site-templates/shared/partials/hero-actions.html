@@ -1,0 +1,5 @@
+<div class="hero__actions">
+          <!--crs:if contact.whatsapp--><a class="btn btn--main" href="{{u:whatsapp}}">{{> icon-whatsapp}}{{t:cta_whatsapp}}</a><!--crs:fi-->
+          <!--crs:if !contact.whatsapp--><!--crs:if !contact.phone--><!--crs:if contact.email--><a class="btn btn--main" href="{{u:mailto}}">{{t:write_email}}</a><!--crs:fi--><!--crs:fi--><!--crs:fi-->
+          <!--crs:if contact.phone--><a class="btn <!--crs:if contact.whatsapp-->btn--onphoto<!--crs:fi--><!--crs:if !contact.whatsapp-->btn--main<!--crs:fi-->" href="{{u:tel}}">{{t:call}} {{x:phone_pretty}}</a><!--crs:fi-->
+        </div>

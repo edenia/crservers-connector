@@ -13,7 +13,10 @@
 
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { createHash } from 'node:crypto';
 import { validateFacts, fact } from './facts.mjs';
+import { palette, mix } from './color.mjs';
+import { recolorPng } from './png.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 
@@ -41,12 +44,15 @@ export function loadTemplate(name, root = ROOT) {
     return ph;
   });
   if (!photos.length) throw new Error(`${name}: template.json lists no photos`);
+  const font = readJson(join(root, 'shared', 'fonts.json'))[manifest.design.font];
+  if (!font) throw new Error(`${name}: font ${manifest.design.font} is not in shared/fonts.json`);
   return {
     name,
     dir,
     root,
     manifest,
     photos,
+    font,
     strings,
     partials,
     page: readFileSync(join(dir, 'page.html'), 'utf8'),
@@ -58,7 +64,8 @@ const fold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCa
 
 /**
  * The hero photo to pre-select for these facts: the template photo whose keywords appear most often in the
- * business name and description; the template's first photo when none match. The client confirms it.
+ * business name and description; the template's first, a plain cover in the site's colour, when none match (no photo is better
+ * than another trade's). The client confirms it.
  */
 export function suggestPhoto(tpl, facts) {
   const text = ` ${fold(`${facts.business.name} ${facts.business.description ?? ''}`).replace(/[^a-z0-9]+/g, ' ')} `;
@@ -97,27 +104,78 @@ function interpolate(pattern, facts) {
 
 /**
  * The page title without an AI text: the business name and the start of the description, so it says what the
- * business does. Only the name when there is no description, when the name leaves too little room for it (a cut
- * name is worse), or in the second language (the description is written in the first).
+ * business does, and the town when it is not in there yet. No description when there is none, when the name leaves
+ * too little room for it (a cut name is worse), or in the second language (it is written in the first).
  */
 function titleFallback(facts, lang, max) {
   const name = facts.business.name.replace(/\s+/g, ' ').trim();
   const about = (facts.business.description ?? '').replace(/\s+/g, ' ').trim();
-  if (!about || lang !== facts.languages[0]) return name;
+  // The town belongs in the title: people search "ferretería Turrialba".
+  const town = (facts.location?.area ?? '').split(',')[0].trim();
+  const withTown = (title) => (town && !fold(title).includes(fold(town)) && [...title].length + [...town].length + 2 <= max ? `${title}, ${town}` : title);
+  if (!about || lang !== facts.languages[0]) return withTown(name);
   // The whole name, not the start of a longer word ("Sol" in "Soluciones").
-  if (about.toLowerCase().startsWith(name.toLowerCase()) && !/^[\p{L}\p{N}]/u.test(about.slice(name.length))) return about;
-  return max - [...name].length - 2 < 15 ? name : `${name}: ${about}`;
+  if (about.toLowerCase().startsWith(name.toLowerCase()) && !/^[\p{L}\p{N}]/u.test(about.slice(name.length))) return withTown(wholePart(about, max) || name);
+  const part = wholePart(about, max - [...name].length - 2);
+  return withTown(part ? `${name}: ${part}` : name);
 }
+
+/** The longest title made from the description. Google shortens it on the page of results, but still reads it all. */
+const TITLE_MAX = 100;
+
+/**
+ * A word that can end a sentence: four letters or more, a year, or one of a few short words. Any other short word may
+ * be an abbreviation ("Sr.", "lic.", "5 min.", "Av. 10."), and a sentence cut there is worse than a longer one.
+ */
+const LAST_WORD = String.raw`(?:\p{L}{4}|\p{N}{4}|(?<!\p{L})(?:pan|spa|mar|sol|luz|más|año|día|uso|gas|red|voz))`;
+
+/** The start of a text that fits, ending where a sentence, a clause, a list item or a phrase ends; '' when none does. Never "…". */
+function wholePart(text, max) {
+  // The last stop (or "...") goes, since the town may follow; not the one of "p. m.".
+  text = text.replace(/(?<![\s.]\p{L})\.+$/u, '');
+  if ([...text].length <= max) return text;
+  const start = [...text].slice(0, max + 6).join('');
+  for (const end of [new RegExp(`(?:(?<=${LAST_WORD})\\.|[;:!?])(?=\\s)`, 'gu'), /,(?=\s)|\s(?=(?:y|e|o|de|del|en|con|para|por|a|al|and|or|of|in|for|with|at|to)\s)/g]) {
+    const last = [...start.matchAll(end)].filter((m) => m.index >= 15 && [...start.slice(0, m.index)].length <= max).at(-1);
+    if (last) return start.slice(0, last.index).trim();
+  }
+  return '';
+}
+
+/**
+ * The description in two parts for a site without AI texts: its first sentence goes on the cover, so the first
+ * screen says what the business does, and the rest in "about". Nothing is said twice.
+ */
+function descriptionParts(facts) {
+  const text = (facts.business.description ?? '').replace(/\s+/g, ' ').trim();
+  // A short description fits on the cover whole; a line of it alone in its own section looks unfinished.
+  if ([...text].length <= 150) return { lead: text, rest: '' };
+  const m = new RegExp(`^(.{12,179}?(?<=${LAST_WORD})[.!?])\\s+(?=[\\p{Lu}¡¿])`, 'u').exec(text);
+  if (m) return { lead: m[1], rest: text.slice(m[0].length) };
+  return [...text].length <= 180 ? { lead: text, rest: '' } : { lead: '', rest: text };
+}
+
+/** Which ways to get in touch there are, for the texts that name them. */
+const contactKind = (facts) => {
+  const has = (k) => fact(facts, `contact.${k}`) !== undefined;
+  return has('whatsapp') ? (has('phone') ? 'both' : 'whatsapp') : has('phone') ? 'phone' : 'email';
+};
 
 /** Plain substitution: each slot's fallback, filled from facts. Used when there is no AI draft. */
 export function fallbackSlots(tpl, facts, lang) {
   const out = {};
+  // The description is in the first language only.
+  const { lead, rest } = lang === facts.languages[0] ? descriptionParts(facts) : { lead: '', rest: '' };
+  const parts = { '{description:lead}': lead, '{description:rest}': rest };
   for (const slot of tpl.manifest.slots) {
     if (!slot.fallback) continue;
-    const pattern = slot.fallback.startsWith('t:') ? tpl.strings[lang][slot.fallback.slice(2)] : slot.fallback;
+    const pattern = slot.fallback.startsWith('t:') ? (tpl.strings[lang][`${slot.fallback.slice(2)}.${contactKind(facts)}`] ?? tpl.strings[lang][slot.fallback.slice(2)]) : slot.fallback;
     if (typeof pattern !== 'string') continue;
-    const v = slot.id === 'meta.title' ? titleFallback(facts, lang, slot.max) : interpolate(pattern, facts);
-    if (v !== null && v.trim()) out[slot.id] = clip(v.trim(), slot.max);
+    // In the second language, the name and the town: the owner's description is in the first.
+    const v = slot.id === 'meta.title' || (slot.id === 'meta.description' && lang !== facts.languages[0]) ? titleFallback(facts, lang, TITLE_MAX) : pattern in parts ? parts[pattern] : interpolate(pattern, facts);
+    // The business name is never cut.
+    if (v === facts.business.name) out[slot.id] = v.trim();
+    else if (v !== null && v.trim()) out[slot.id] = clip(v.trim(), slot.id === 'meta.title' ? TITLE_MAX : slot.max);
   }
   return out;
 }
@@ -133,6 +191,8 @@ const clip = (s, max) => {
 /** Slot texts to use: the given texts for slots in shown sections, else fallbacks. Plain text only. */
 export function resolveSlots(tpl, facts, lang, given = {}) {
   const fb = fallbackSlots(tpl, facts, lang);
+  // With a written cover text, a missing "about" text is the whole description, not its second part.
+  if (given['hero.lead']?.trim?.() && !fold(given['hero.lead']).includes(fold(facts.business.description ?? '')) && lang === facts.languages[0] && fact(facts, 'business.description')) fb['about.body'] = facts.business.description.replace(/\s+/g, ' ').trim();
   const shown = new Set(tpl.manifest.sections.filter((s) => sectionShown(s, facts)).map((s) => s.id));
   const out = {};
   for (const slot of tpl.manifest.slots) {
@@ -143,6 +203,9 @@ export function resolveSlots(tpl, facts, lang, given = {}) {
   }
   return out;
 }
+
+/** "Avenida 2, Cartago", from the facts that are there. */
+const placeText = (facts) => ['location.address', 'location.area'].map((p) => fact(facts, p)?.trim()).filter(Boolean).join(', ');
 
 const DAY_ORDER = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
@@ -156,12 +219,15 @@ function prettyPhone(e164) {
   return `+${d}`;
 }
 
+/** "/images/hero.jpg?v=1a2b3c4d": a changed file gets a new address, so no browser keeps showing the old one. */
+const versioned = (text, versions = {}) => text.replace(/\/((?:assets|images)\/[a-z0-9-]+\.[a-z0-9]+)/g, (whole, p) => (versions[p] ? `${whole}?v=${versions[p]}` : whole));
+
 /** URLs built from facts (never from slot texts). */
 function urls(facts, lang, strings, ctx) {
   const c = facts.contact ?? {};
   const loc = facts.location ?? {};
   const hasPoint = typeof loc.lat === 'number';
-  const place = hasPoint ? `${loc.lat},${loc.lon}` : [loc.address, loc.area, 'Costa Rica'].filter(Boolean).join(', ');
+  const place = hasPoint ? `${loc.lat},${loc.lon}` : [placeText(facts), 'Costa Rica'].filter(Boolean).join(', ');
   const msg = (strings.whatsapp_message ?? '').replace('{business.name}', facts.business.name);
   const base = facts.business.domain ? `https://${facts.business.domain}` : '';
   return {
@@ -171,46 +237,100 @@ function urls(facts, lang, strings, ctx) {
     mailto: c.email ? `mailto:${c.email}` : '',
     waze: hasPoint
       ? `https://waze.com/ul?ll=${loc.lat},${loc.lon}&navigate=yes`
-      : loc.address || loc.area
+      : placeText(facts)
         ? `https://waze.com/ul?q=${encodeURIComponent(place)}&navigate=yes`
         : '',
-    gmaps: hasPoint || loc.address || loc.area ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}` : '',
+    gmaps: hasPoint || placeText(facts) ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}` : '',
     home: ctx.prefix ? `/${ctx.prefix}` : '/',
     alt: ctx.altPrefix === null ? '' : ctx.altPrefix ? `/${ctx.altPrefix}` : '/',
     canonical: `${base}${ctx.prefix ? `/${ctx.prefix}` : '/'}`,
-    og_image: `${base}/images/og.jpg`,
+    og_image: `${base}${versioned(`/images/${ctx.shareImage ?? 'og.jpg'}`, ctx.versions)}`,
   };
 }
 
-function hoursBlock(facts, strings) {
-  const rows = [];
-  for (const d of DAY_ORDER) {
-    const spans = (facts.hours ?? []).filter((h) => h.days.includes(d)).map((h) => `${h.open}–${h.close}`);
-    rows.push(
-      `<div class="hours__row"><dt>${escapeHtml(strings[`day_${d}`])}</dt><dd>${spans.length ? escapeHtml(spans.join(', ')) : escapeHtml(strings.closed)}</dd></div>`,
-    );
-  }
-  return `<dl class="hours__list">${rows.join('')}</dl>`;
+/** "16:30", or "4:30 pm" in English: visitors from the north don't read the 24-hour clock. */
+function clock(time, lang) {
+  if (lang !== 'en') return time;
+  const [h, m] = time.split(':');
+  return `${h % 12 || 12}:${m} ${h % 24 < 12 ? 'am' : 'pm'}`;
 }
 
-/** "Lunes a viernes 08:00–17:00; sábado 08:00–12:00; domingo cerrado": days in a row with the same hours together. */
-function hoursText(facts, strings, lang) {
-  const day = (d, first) => (lang === 'es' && !first ? strings[`day_${d}`].toLowerCase() : strings[`day_${d}`]);
+/** Midnight to midnight, however it was typed. */
+const allDay = (h) => h.open === '00:00' && (h.close === '00:00' || h.close >= '23:59');
+
+/** Days in a row with the same hours together: [{ days: "Lunes a viernes", text: "08:00–17:00" }, …]; text is empty when closed. */
+function hoursGroups(facts, strings, lang) {
   const groups = [];
   for (const d of DAY_ORDER) {
-    const text = facts.hours.filter((h) => h.days.includes(d)).map((h) => `${h.open}–${h.close}`).join(', ') || strings.closed.toLowerCase();
+    const text = (facts.hours ?? []).filter((h) => h.days.includes(d)).map((h) => (allDay(h) ? strings.all_day : `${clock(h.open, lang)}–${clock(h.close, lang)}`)).join(', ');
     const last = groups.at(-1);
     if (last?.text === text) last.to = d;
     else groups.push({ from: d, to: d, text });
   }
-  return groups.map((g, i) => `${day(g.from, i === 0)}${g.to === g.from ? '' : ` ${strings.llms_to} ${day(g.to)}`} ${g.text}`).join('; ');
+  const to = (d) => (lang === 'es' ? strings[`day_${d}`].toLowerCase() : strings[`day_${d}`]);
+  // "Sábado y domingo", but "lunes a viernes".
+  const link = (g) => (DAY_ORDER.indexOf(g.to) - DAY_ORDER.indexOf(g.from) === 1 ? strings.and : strings.llms_to);
+  return groups.map((g) => ({ days: `${strings[`day_${g.from}`]}${g.to === g.from ? '' : ` ${link(g)} ${to(g.to)}`}`, text: g.text }));
+}
+
+function hoursBlock(facts, strings, lang) {
+  const rows = hoursGroups(facts, strings, lang).map((g) => `<div class="hours__row"><dt>${escapeHtml(g.days)}</dt><dd>${(g.text || strings.closed).split(', ').map((r) => `<span>${escapeHtml(r)}</span>`).join(', ')}</dd></div>`);
+  return `<dl class="hours__list">${rows.join('')}</dl>`;
+}
+
+/** "Lunes a viernes 08:00–17:00; sábado 08:00–12:00; domingo cerrado", for llms.txt. */
+function hoursText(facts, strings, lang) {
+  return hoursGroups(facts, strings, lang)
+    .map((g, i) => `${lang === 'es' && i ? g.days.toLowerCase() : g.days} ${g.text || strings.closed.toLowerCase()}`)
+    .join('; ');
+}
+
+/** The open days for the band under the cover, up to three groups; a link to the full hours when there are more or a lunch break makes them long. */
+function hoursBand(facts, strings, lang) {
+  const open = hoursGroups(facts, strings, lang).filter((g) => g.text);
+  if (open.length > 3 || (open.length > 1 && open.some((g) => g.text.includes(',')))) return `<a href="#visit">${escapeHtml(strings.see_hours)}</a>`;
+  return open.map((g) => `<span>${escapeHtml(g.days)} ${g.text.split(', ').map((r) => `<span>${escapeHtml(r)}</span>`).join(', ')}</span>`).join(' ');
+}
+
+/** The site's colours: the client's brand colour, else the template's own. */
+export function siteColors(tpl, facts) {
+  const { brand, accent } = tpl.manifest.design;
+  const own = facts.brand?.color;
+  const p = palette(own ?? brand);
+  // The template's accent was chosen for the template's colour only.
+  return { ...p, accent: own ? p['brand-edge'] : accent };
+}
+
+/** site.css with this site's colours, corners and heading font written into its design settings. */
+function siteCss(css, tpl, facts) {
+  const { radius, radius_button, pattern } = tpl.manifest.design;
+  const f = tpl.font;
+  const settings = {
+    ...siteColors(tpl, facts),
+    radius,
+    'radius-button': radius_button,
+    pattern,
+    'font-heading': `"${f.family}", "${f.family} fallback", ${f.stack}`,
+    'heading-weight': String(f.weight),
+  };
+  const end = css.indexOf('}');
+  let root = css.slice(0, end);
+  for (const [k, v] of Object.entries(settings)) {
+    const line = new RegExp(`(\\n  --${k}: )[^;]+;`);
+    if (!line.test(root)) throw new Error(`site.css has no design setting --${k}`);
+    root = root.replace(line, (_, start) => `${start}${v};`);
+  }
+  const face = `@font-face { font-family: "${f.family}"; src: url("/assets/fonts/${f.file}") format("woff2"); font-weight: ${f.weights}; font-display: swap; unicode-range: ${f.range}; }
+/* The system font shown while it loads, at the same size, so the page doesn't jump. */
+@font-face { font-family: "${f.family} fallback"; src: ${f.fallback.local.map((n) => `local("${n}")`).join(', ')}; size-adjust: ${f.fallback.size}; ascent-override: ${f.fallback.ascent}; descent-override: ${f.fallback.descent}; line-gap-override: 0%; }`;
+  return (root + css.slice(end)).replace('/* crs:font-face */', () => face);
 }
 
 /** Tab icon: the business's initial on the site's colour. */
-function favicon(facts) {
+function favicon(facts, colors) {
   const c = /[\p{L}\p{N}]/u.exec(facts.business.name.normalize('NFC'))?.[0] ?? '•';
   const initial = [...c.toUpperCase()].length === 1 ? c.toUpperCase() : c; // "ß" has a two-letter upper case
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="10" fill="#0f5c4d"/><text x="24" y="34" text-anchor="middle" font-family="system-ui,sans-serif" font-size="28" font-weight="700" fill="#fff">${escapeHtml(initial)}</text></svg>\n`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="10" fill="${colors.brand}"/><text x="24" y="34" text-anchor="middle" font-family="system-ui,sans-serif" font-size="28" font-weight="700" fill="${colors['brand-ink']}">${escapeHtml(initial)}</text></svg>\n`;
 }
 
 const SOCIAL_LABEL = { instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok', youtube: 'YouTube', linkedin: 'LinkedIn', x: 'X' };
@@ -222,16 +342,19 @@ function socialBlock(facts) {
 }
 
 /** schema.org data from confirmed facts only. */
-function ldJson(tpl, facts, slots, u) {
+function ldJson(tpl, facts, slots, u, lang) {
   const loc = facts.location ?? {};
   const c = facts.contact ?? {};
+  const whole = lang === facts.languages[0] ? (facts.business.description ?? '').replace(/\s+/g, ' ').trim() : '';
+  // "about" may hold only the second part of the owner's description: then the whole one.
+  const about = slots['about.body'] && !whole.includes(slots['about.body']) ? slots['about.body'] : whole;
   const data = {
     '@context': 'https://schema.org',
     '@type': tpl.manifest.schema_type,
     // One id and one address in both languages: it is the same business. No image: the hero is a stock photo.
     ...(u.base ? { '@id': `${u.base}/#business` } : {}),
     name: facts.business.name,
-    ...(slots['about.body'] || facts.business.description ? { description: slots['about.body'] ?? facts.business.description } : {}),
+    ...(about ? { description: about } : {}),
     ...(u.base ? { url: `${u.base}/` } : {}),
     ...(c.phone || c.whatsapp ? { telephone: c.phone ?? c.whatsapp } : {}),
     ...(c.email ? { email: c.email } : {}),
@@ -245,7 +368,8 @@ function ldJson(tpl, facts, slots, u) {
             '@type': 'OpeningHoursSpecification',
             dayOfWeek: h.days.map((d) => `https://schema.org/${{ mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday' }[d]}`),
             opens: h.open,
-            closes: h.close,
+            // Google's form: a full day ends at 23:59, and past midnight is the next day's clock ("24:30" is 00:30).
+            closes: allDay(h) ? '23:59' : h.close.replace(/^24/, '00'),
           })),
         }
       : {}),
@@ -279,20 +403,42 @@ function condition(cond, facts, extra = {}) {
   if (c in extra) v = extra[c];
   else if (c === 'bilingual') v = facts.languages.length > 1;
   else if (c === 'any_contact') v = ['contact.whatsapp', 'contact.phone', 'contact.email'].some((p) => fact(facts, p) !== undefined);
-  else if (c === 'actions') v = ['contact.whatsapp', 'contact.phone', 'location.lat', 'location.address', 'location.area'].some((p) => fact(facts, p) !== undefined);
+  // Directions need a point or an address: a town alone leads nowhere useful.
+  else if (c === 'directions') v = ['location.lat', 'location.address'].some((p) => fact(facts, p) !== undefined);
+  else if (c === 'actions') v = ['contact.whatsapp', 'contact.phone', 'contact.email', 'location.lat', 'location.address'].some((p) => fact(facts, p) !== undefined);
   else if (c === 'map') v = ['location.lat', 'location.address', 'location.area'].some((p) => fact(facts, p) !== undefined);
   else v = fact(facts, c) !== undefined;
   return neg ? !v : v;
+}
+
+/** The usual words around a price, in the other language. A price with any other word stays as the owner wrote it. */
+const PRICE_WORDS = [
+  ['desde', 'from'], ['a partir de', 'from'], ['por persona', 'per person'], ['por pareja', 'per couple'], ['por grupo', 'per group'], ['por noche', 'per night'], ['por día', 'per day'], ['por hora', 'per hour'],
+  ['por mes', 'per month'], ['al mes', 'per month'], ['por semana', 'per week'], ['por unidad', 'each'], ['cada uno', 'each'], ['cada una', 'each'], ['por kilo', 'per kilo'], ['por metro', 'per meter'],
+  ['cotización sin costo', 'free quote'], ['cotización gratis', 'free quote'], ['cotización por whatsapp', 'quote on WhatsApp'], ['precio a convenir', 'price on request'], ['a convenir', 'on request'], ['consultar', 'on request'], ['gratis', 'free'],
+];
+function priceIn(price, lang) {
+  const [a, b] = lang === 'en' ? [0, 1] : [1, 0];
+  let out = price;
+  let rest = price;
+  for (const pair of PRICE_WORDS) {
+    const words = new RegExp(`(?<![\\p{L}])${pair[a]}(?![\\p{L}])`, 'giu');
+    rest = rest.replace(words, '');
+    out = out.replace(words, (m) => (/^\p{Lu}/u.test(m) ? pair[b][0].toUpperCase() + pair[b].slice(1) : pair[b]));
+  }
+  // "Consultar por WhatsApp" or "sugar-free $5": half a translation is worse than none.
+  return /\p{L}/u.test(rest.replace(/USD|CRC|colones|IVA|i\.v\.a\./gi, '')) ? price : out;
 }
 
 /**
  * The items in the page's language. With two languages the draft may give them translated (same order, names
  * and texts only; prices always come from the facts).
  */
-function pageItems(facts, given) {
+function pageItems(facts, given, lang) {
   const tr = Array.isArray(given) ? given : [];
   return (facts.items ?? []).map((it, i) => ({
     ...it,
+    ...(it.price && lang && lang !== facts.languages[0] ? { price: priceIn(it.price, lang) } : {}),
     ...(typeof tr[i]?.name === 'string' && tr[i].name.trim() ? { name: tr[i].name.trim().slice(0, 80) } : {}),
     ...(typeof tr[i]?.text === 'string' && tr[i].text.trim() ? { text: tr[i].text.trim().slice(0, 300) } : {}),
   }));
@@ -312,24 +458,27 @@ export function renderPage(tpl, facts, lang, slots, ctx) {
     });
   }
 
+  // Before any customer text is in the page.
+  html = versioned(html, ctx.versions);
+
   // Items: real ones, or one sample (its section is hidden then).
   html = html.replace(/<!--crs:each items-->([\s\S]*?)<!--crs:end-->/g, (_, block) => {
-    const real = pageItems(facts, ctx.items);
+    const real = pageItems(facts, ctx.items, lang);
     const list = real.length ? real : [{ name: strings['sample.item.name'] ?? '', text: strings['sample.item.text'] ?? '', _sample: true }];
     return list
       .map((it) =>
         block
           .replace(/<!--crs:ifi ([a-z]+)-->([\s\S]*?)<!--crs:fii-->/g, (_, k, inner) => (it[k] ? inner : ''))
-          .replace(/\{\{i:(name|text|price)\}\}/g, (_, k) => escapeHtml(it[k] ?? ''))
+          .replace(/\{\{i:(name|text|price)\}\}/g, (_, k) => escapeHtml(k === 'price' ? (it.price ?? '').replace(/(?<=[₡$\d]) (?=\d)/g, '\u00a0') : (it[k] ?? ''))) // an amount stays on one line
           .replace(/\{\{i:sample\}\}/g, it._sample ? ' data-crs-sample' : ''),
       )
       .join('');
   });
 
-  const hidden = new Set(tpl.manifest.sections.filter((s) => !sectionShown(s, facts)).map((s) => s.id));
+  const hidden = new Set(tpl.manifest.sections.filter((s) => !sectionShown(s, facts) || (s.id === 'about' && !slots['about.body'])).map((s) => s.id));
   const photo = chosenPhoto(tpl, facts);
   // hero_phone: the page has the tall phone cover (full-photo heroes), so the preload must match it.
-  const extra = { hero_phone: tpl.page.includes('/images/hero-phone.webp'), photo_credit: Boolean(photo.credit?.[lang]), has_nav: facts.languages.length > 1 || tpl.manifest.sections.some((sec) => sec.nav && !hidden.has(sec.id)) };
+  const extra = { factbar: ['location.address', 'location.area', 'hours'].some((p) => fact(facts, p) !== undefined), address: ['location.address', 'location.area'].some((p) => fact(facts, p) !== undefined), hero_phone: tpl.page.includes('/images/hero-phone.webp'), photo_credit: Boolean(photo.credit?.[lang]), has_nav: facts.languages.length > 1 || tpl.manifest.sections.filter((sec) => sec.nav && !hidden.has(sec.id)).length > 1 };
 
   // Innermost blocks first, so blocks may nest.
   const IF = /<!--crs:if (!?[a-z_.]+)-->((?:(?!<!--crs:if )[\s\S])*?)<!--crs:fi-->/g;
@@ -366,14 +515,20 @@ export function renderPage(tpl, facts, lang, slots, ctx) {
       case 'hidden':
         return hidden.has(arg) ? ' hidden' : '';
       case 'x':
-        if (arg === 'ldjson') return ldJson(tpl, facts, slots, u);
+        if (arg === 'ldjson') return ldJson(tpl, facts, slots, u, lang);
         if (arg === 'hreflang') return hreflang(facts, u, ctx);
-        if (arg === 'hours') return hoursBlock(facts, strings);
+        if (arg === 'hours') return hoursBlock(facts, strings, lang);
+        if (arg === 'hours_band') return hoursBand(facts, strings, lang);
+        if (arg === 'place') return escapeHtml(placeText(facts));
+        if (arg === 'brand_color') return siteColors(tpl, facts).brand;
+        if (arg === 'font_file') return escapeHtml(tpl.font.file);
         if (arg === 'hours_json') return escapeHtml(JSON.stringify(facts.hours ?? []));
         if (arg === 'social') return socialBlock(facts);
         if (arg === 'phone_pretty') return escapeHtml(prettyPhone(facts.contact?.phone ?? facts.contact?.whatsapp ?? ''));
         if (arg === 'whatsapp_pretty') return escapeHtml(prettyPhone(facts.contact?.whatsapp ?? ''));
-        if (arg === 'hero_alt') return escapeHtml(photo.alt?.[lang] ?? '');
+        if (arg === 'hero_class') return photo.kind === 'plain' ? ' hero--color' : '';
+        if (arg === 'hero_alt') return photo.kind === 'plain' ? '' : escapeHtml(photo.alt?.[lang] ?? '');
+        if (arg === 'og_alt') return escapeHtml(photo.kind === 'plain' ? facts.business.name : (photo.alt?.[lang] ?? ''));
         if (arg === 'photo_credit') return escapeHtml(photo.credit?.[lang] ?? '');
         if (arg === 'nav')
           return tpl.manifest.sections
@@ -396,6 +551,9 @@ export function renderPage(tpl, facts, lang, slots, ctx) {
         throw new Error(`unknown token ${whole}`);
     }
   });
+
+  // A small title that only repeats the title under it goes.
+  html = html.replace(/<span class="eyebrow">([^<]*)<\/span>\s*(<h2[^>]*>([^<]*)<\/h2>)/g, (whole, small, h2, title) => (small.toLowerCase() === title.toLowerCase() ? h2 : whole));
 
   { const m = /\{\{|<!--crs:/.exec(html); if (m) throw new Error(`unrendered template syntax left in ${tpl.name} (${lang}): ${html.slice(Math.max(0, m.index - 60), m.index + 40)}`); }
   return html;
@@ -420,13 +578,31 @@ export function renderSite(name, facts, given = {}, { year = new Date().getFullY
   const files = new Map();
   const [main, second] = facts.languages;
   const slotsByLang = {};
+  const colors = siteColors(tpl, facts);
+
+  for (const src of [join(root, 'shared', 'assets'), join(tpl.dir, 'assets')]) {
+    for (const p of walk(src)) files.set(`assets/${relative(src, p)}`, readFileSync(p));
+  }
+  files.set('assets/site.css', Buffer.from(siteCss(files.get('assets/site.css').toString('utf8'), tpl, facts)));
+  const fontDir = join(root, 'shared', 'fonts', tpl.manifest.design.font);
+  for (const p of walk(fontDir)) files.set(`assets/fonts/${relative(fontDir, p)}`, readFileSync(p));
+  const photoDir = join(root, 'shared', 'photos', chosenPhoto(tpl, facts).id);
+  for (const p of walk(photoDir)) {
+    if (p.endsWith('hero-phone.webp') && !tpl.page.includes('/images/hero-phone.webp')) continue; // not used by this layout
+    files.set(`images/${relative(photoDir, p)}`, readFileSync(p));
+  }
+  // The cover without a photo is drawn in greys that the page tints; the picture shown with a shared link can't be tinted there.
+  const gray = files.get('images/og.png');
+  if (gray) files.set('images/og.png', recolorPng(gray, (share) => mix(colors.cover, colors.band, share)));
+  for (const p of walk(join(tpl.dir, 'images'))) files.set(`images/${relative(join(tpl.dir, 'images'), p)}`, readFileSync(p));
+  const versions = Object.fromEntries([...files].map(([p, data]) => [p, createHash('sha256').update(data).digest('hex').slice(0, 8)]));
 
   for (const lang of facts.languages) {
     const prefix = lang === main ? '' : `${lang}/`;
     const altPrefix = second ? (lang === main ? `${second}/` : '') : null;
     slotsByLang[lang] = resolveSlots(tpl, facts, lang, given[lang]);
     const items = given[lang]?.items;
-    files.set(`${prefix}index.html`, Buffer.from(renderPage(tpl, facts, lang, slotsByLang[lang], { prefix, altPrefix, year, items })));
+    files.set(`${prefix}index.html`, Buffer.from(renderPage(tpl, facts, lang, slotsByLang[lang], { prefix, altPrefix, year, items, versions, shareImage: gray ? 'og.png' : 'og.jpg' })));
   }
 
   const s = tpl.strings[main];
@@ -434,7 +610,7 @@ export function renderSite(name, facts, given = {}, { year = new Date().getFullY
   files.set(
     '404.html',
     Buffer.from(
-      `<!doctype html>\n<html lang="${main === 'es' ? 'es-CR' : 'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(s.not_found_title)} · ${escapeHtml(facts.business.name)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/assets/site.css"></head><body class="notfound"><main class="wrap"><h1>${escapeHtml(s.not_found_title)}</h1><p><a class="btn" href="/">${escapeHtml(s.not_found_back)}</a></p></main></body></html>\n`,
+      `<!doctype html>\n<html lang="${main === 'es' ? 'es-CR' : 'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(s.not_found_title)} · ${escapeHtml(facts.business.name)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="${versioned('/assets/site.css', versions)}"></head><body class="notfound"><main class="wrap"><h1>${escapeHtml(s.not_found_title)}</h1><p><a class="btn" href="/">${escapeHtml(s.not_found_back)}</a></p></main></body></html>\n`,
     ),
   );
   files.set('robots.txt', Buffer.from(`User-agent: *\nAllow: /\n${base ? `Sitemap: ${base}/sitemap.xml\n` : ''}`));
@@ -442,19 +618,9 @@ export function renderSite(name, facts, given = {}, { year = new Date().getFullY
     const locs = facts.languages.map((l) => `  <url><loc>${escapeHtml(`${base}/${l === main ? '' : `${l}/`}`)}</loc></url>`).join('\n');
     files.set('sitemap.xml', Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${locs}\n</urlset>\n`));
   }
-  files.set('favicon.svg', Buffer.from(favicon(facts)));
+  files.set('favicon.svg', Buffer.from(favicon(facts, colors)));
   files.set('llms.txt', Buffer.from(llms(facts, slotsByLang, tpl, base, given[main]?.items)));
   files.set('.htcrservers-guide.md', Buffer.from(guide(tpl, facts)));
-
-  for (const src of [join(root, 'shared', 'assets'), join(tpl.dir, 'assets')]) {
-    for (const p of walk(src)) files.set(`assets/${relative(src, p)}`, readFileSync(p));
-  }
-  const photoDir = join(root, 'shared', 'photos', chosenPhoto(tpl, facts).id);
-  for (const p of walk(photoDir)) {
-    if (p.endsWith('hero-phone.webp') && !tpl.page.includes('/images/hero-phone.webp')) continue; // not used by this layout
-    files.set(`images/${relative(photoDir, p)}`, readFileSync(p));
-  }
-  for (const p of walk(join(tpl.dir, 'images'))) files.set(`images/${relative(join(tpl.dir, 'images'), p)}`, readFileSync(p));
   return files;
 }
 
@@ -464,7 +630,6 @@ function llms(facts, slotsByLang, tpl, base, givenItems) {
   const main = facts.languages[0];
   const sl = slotsByLang[main];
   const c = facts.contact ?? {};
-  const loc = facts.location ?? {};
   const lines = [`# ${oneLine(facts.business.name)}`, ''];
   const summary = oneLine(sl['hero.lead'] ?? facts.business.description ?? '');
   const about = oneLine(sl['about.body'] ?? '');
@@ -472,7 +637,7 @@ function llms(facts, slotsByLang, tpl, base, givenItems) {
   if (about && about !== summary) lines.push(about, '');
   const s = tpl.strings[main];
   const facts_ = [];
-  if (loc.address || loc.area) facts_.push(`- ${s.llms_location}: ${oneLine([loc.address, loc.area].filter(Boolean).join(', '))}, Costa Rica`);
+  if (placeText(facts)) facts_.push(`- ${s.llms_location}: ${oneLine(placeText(facts))}, Costa Rica`);
   if (facts.hours?.length) facts_.push(`- ${s.hours_title}: ${hoursText(facts, s, main)}`);
   if (c.whatsapp) facts_.push(`- WhatsApp: ${prettyPhone(c.whatsapp)}`);
   if (c.phone) facts_.push(`- ${s.llms_phone}: ${prettyPhone(c.phone)}`);

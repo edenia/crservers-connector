@@ -2,14 +2,22 @@
   "name": "restaurante",
   "label_es": "Restaurante o café",
   "label_en": "Restaurant or café",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "design": {
+    "font": "fraunces",
+    "brand": "#9b3a1e",
+    "accent": "#d99a2b",
+    "radius": "10px",
+    "radius_button": "999px",
+    "pattern": "radial-gradient(circle at 50% 0, transparent 1.85rem, rgb(255 255 255 / 0.08) 1.9rem 2rem, transparent 2.05rem) 0 0 / 4rem 2rem"
+  },
   "schema_type": "Restaurant",
   "photos": [
-    "coffee-latte",
-    "dining-hall",
-    "coffee-outdoor",
+    "plain",
+    "kitchen-vegetables",
     "plated-dish",
-    "kitchen-vegetables"
+    "coffee-latte",
+    "coffee-outdoor"
   ],
   "sections": [
     {
@@ -121,7 +129,8 @@
       "facts": [
         "business.description",
         "location.area"
-      ]
+      ],
+      "fallback": "{description:lead}"
     },
     {
       "id": "about.title",
@@ -141,7 +150,7 @@
         "business.description",
         "location.area"
       ],
-      "fallback": "{business.description}"
+      "fallback": "{description:rest}"
     },
     {
       "id": "menu.title",

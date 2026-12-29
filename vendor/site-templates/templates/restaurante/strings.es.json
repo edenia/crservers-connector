@@ -1,6 +1,5 @@
 {
-  "cta_whatsapp": "Reservar o pedir por WhatsApp",
-  "cta_contact": "Contáctenos",
+  "cta_whatsapp": "Escribir por WhatsApp",
   "about_eyebrow": "Nuestra cocina",
   "menu_eyebrow": "Menú",
   "nav_about": "Nosotros",
@@ -9,7 +8,7 @@
   "nav_gallery": "Galería",
   "nav_contact": "Contacto",
   "fallback.hero.kicker": "{location.area}, Costa Rica",
-  "fallback.about.title": "Bienvenidos a {business.name}",
+  "fallback.about.title": "Nuestra cocina",
   "fallback.menu.title": "Del menú",
   "sample.about.title": "Nuestra cocina",
   "sample.about.body": "Cuente aquí qué tipo de comida sirven, quién cocina y qué hace especial a su lugar.",

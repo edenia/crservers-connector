@@ -76,7 +76,7 @@ export class StarterForm {
           throw new StarterError('not_placeholder', i.facts ? 'The site has files that are not the hosting placeholder, and it changed since its starter release' : 'The site is not what its last starter release left');
         }
         const state = now.kind === 'starter_unchanged' ? now.state! : null;
-        const made = i.facts ? await this.write(site, i.facts, i.choose) : { facts: state!.facts, given: state!.given, kind: 'live' as const };
+        const made = i.facts ? await this.write(site, i.facts, i.choose) : { facts: this.withPhoto(state!.facts), given: state!.given, kind: 'live' as const };
         const files = this.d.renderer.renderSite(made.facts, made.given);
         const draft: FormDraft = {
           draftId: newId(), request: i.request, clientId: i.clientId, revision: 1, ...made,
@@ -111,6 +111,12 @@ export class StarterForm {
     if (second && !hasText(res.given[second])) facts = { ...facts, languages: [facts.languages[0]!] };
     const given = onlyLanguages(res.given, facts.languages);
     return { facts, given, kind: Object.values(given).some(hasText) ? 'ai' : 'plain' };
+  }
+
+  /** The published facts, with another photo when the template no longer offers theirs (as in a publish). */
+  private withPhoto(facts: Facts): Facts {
+    const tpl = this.d.renderer.loadTemplate(facts.template);
+    return tpl.photos.some((p) => p.id === facts.photo) ? facts : { ...facts, photo: this.d.renderer.suggestPhoto(tpl, facts) };
   }
 
   /** Whether today's templates still make exactly the live files (the footer carries the year of the publish). */
@@ -185,7 +191,7 @@ export class StarterForm {
   }
 
   /** Applies changes and accepted facts as a new revision. */
-  private async change(site: Site, cur: Current, changes: Changes, accepted: { path: string; to: unknown }[], lang: Lang, startedAt: Date, note: string): Promise<Answer> {
+  private async change(site: Site, cur: Current, changes: Changes, accepted: { path: string; to: unknown; plain?: true }[], lang: Lang, startedAt: Date, note: string): Promise<Answer> {
     if (changes.template) {
       // Texts for places the new template doesn't have are not applied, so they are not reported either.
       const slots = new Set(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => s.id));
@@ -229,7 +235,7 @@ export class StarterForm {
         for (const t of changes.texts) if (slots.has(t.slot) && facts.languages.includes(t.lang)) (given[t.lang] ??= {})[t.slot] = t.text;
         for (const a of accepted) {
           const [, l, ...slot] = a.path.startsWith('texts.') ? a.path.split('.') : [];
-          if (l && a.to && slots.has(slot.join('.')) && facts.languages.includes(l as Lang)) (given[l as Lang] ??= {})[slot.join('.')] = String(a.to);
+          if (l && a.to && !a.plain && slots.has(slot.join('.')) && facts.languages.includes(l as Lang)) (given[l as Lang] ??= {})[slot.join('.')] = String(a.to);
         }
       }
       kind = Object.values(given).some(hasText) ? 'ai' : 'plain';

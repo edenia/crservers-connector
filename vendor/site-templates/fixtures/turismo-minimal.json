@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "template": "turismo",
+  "languages": [
+    "es"
+  ],
+  "business": {
+    "name": "Senderos del Volcán",
+    "description": "Caminatas guiadas al bosque nuboso."
+  },
+  "contact": {
+    "whatsapp": "+50600000041"
+  },
+  "location": {
+    "area": "La Fortuna"
+  }
+}

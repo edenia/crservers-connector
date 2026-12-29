@@ -12,9 +12,9 @@
       </div><!--crs:fi-->
       <!--crs:if map--><div class="panel">
         <h3>{{t:location_title}}</h3>
-        <address class="address"><!--crs:if location.address-->{{f:location.address}}<br><!--crs:fi--><!--crs:if location.area-->{{f:location.area}}, <!--crs:fi-->Costa Rica</address>
+        <address class="address"><!--crs:if location.address-->{{f:location.address}}<br><!--crs:fi--><!--crs:if location.area-->{{f:location.area}}, <!--crs:fi-->Costa&nbsp;Rica</address>
         <div class="row-actions">
-          <a class="btn" href="{{u:waze}}" rel="noopener" target="_blank">{{t:open_waze}}</a>
+          <!--crs:if directions--><a class="btn" href="{{u:waze}}" rel="noopener" target="_blank">{{t:open_waze}}</a><!--crs:fi-->
           <a class="btn btn--ghost" href="{{u:gmaps}}" rel="noopener" target="_blank">{{t:open_gmaps}}</a>
         </div>
       </div><!--crs:fi-->

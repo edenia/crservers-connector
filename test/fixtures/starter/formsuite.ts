@@ -322,6 +322,33 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(await w.form.prepare({ site: w.site, withFs: w.withFs, clientId: CLIENT, request: REQ(3), choose: [] })).toMatchObject({ draft: 'live', design_updated: true });
   });
 
+  it('start live: a photo the template no longer offers is replaced by one that fits the business, as in a publish', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    await w.form.publishDraft({ site: w.site, withFs: w.withFs, clientId: CLIENT, draftId: String(d.draft_id), revision: 1 });
+    const st = (await w.starter.get(w.site.id))!;
+    await w.starter.put({ ...st, facts: { ...st.facts, template: 'general', photo: 'desk-lamp', business: { ...st.facts.business, name: 'Muebles Ejemplo' } } }, await w.starter.now());
+    const l = await w.form.prepare({ site: w.site, withFs: w.withFs, clientId: CLIENT, request: REQ(3), choose: [] });
+    expect((l.facts as Facts).photo).toBe('workshop-bench');
+  });
+
+  it('another template with a new description: accepted plain wording does not replace the newly written text', async () => {
+    const w = await world({ changes: 9 });
+    const own = { ...facts, languages: ['es'], business: { ...facts.business, description: 'Reparamos camas viejas en Alajuela.' } } as Facts;
+    const old = 'Reparamos camas viejas en Alajuela con cuidado.';
+    const d = await w.revise(await w.prepare(1, { facts: own }), { texts: [{ lang: 'es', slot: 'about__body', text: old, follows_fact: false }] });
+    expect(await w.page(d)).toContain(old);
+    const value = 'Fabricamos sillas y mesas a la medida para casas, oficinas y restaurantes de todo el Valle Central. También arreglamos muebles antiguos con cuidado y paciencia.';
+    const q = await w.revise(d, { template: 'tienda', facts: [{ path: 'business.description', value }] }, value);
+    expect(q).toMatchObject({ outcome: 'confirm' });
+    const c = await w.accept(q, (q.proposed as { path: string }[]).map((p) => p.path));
+    expect(c).toMatchObject({ outcome: 'changed' });
+    const page = await w.page(c);
+    expect(page.split('<main')[1]).not.toContain('También arreglamos'); // the AI wrote cover and "about" for the new template
+    expect(page).toContain('Texto escrito para about');
+    expect(page).not.toContain(old);
+  });
+
   it('a draft made for one client is not shown to, changed or published by another', async () => {
     const w = await world();
     const d = await w.prepare(1, { clientId: 45 });

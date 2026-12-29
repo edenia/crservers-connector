@@ -46,13 +46,13 @@ export const REPLY = {
 const NAMES: Record<Lang, Record<string, string>> = {
   es: {
     template: 'el diseño', photo: 'la foto de portada', color: 'el color', 'hero.title': 'el título de la portada', 'hero.lead': 'el texto de la portada', 'hero.kicker': 'la línea sobre el título', meta: 'el título y el resumen para Google',
-    about: 'los textos sobre el negocio', offer: 'los textos de lo que ofrece', menu: 'los textos del menú', services: 'los textos de servicios', products: 'los textos de productos', stays: 'los textos de hospedaje y tours', included: 'los textos de lo que incluye',
+    about: 'los textos sobre el negocio', offer: 'los textos de lo que ofrece', menu: 'los textos del menú', services: 'los textos de servicios', products: 'los textos de productos', stays: 'los textos de lo que ofrece', included: 'los textos de lo que incluye',
     why: 'los textos de por qué elegirlo', team: 'los textos del equipo', howto: 'los textos de cómo comprar', gallery: 'los textos de la galería', visit: 'los textos de ubicación y horario', contact: 'los textos de contacto',
     'business.name': 'el nombre del negocio', 'business.description': 'la descripción', 'contact.whatsapp': 'el WhatsApp', 'contact.phone': 'el teléfono', 'contact.email': 'el correo', 'location.address': 'la dirección', 'location.area': 'el lugar', hours: 'el horario', social: 'las redes sociales', items: 'la lista de productos o servicios',
   },
   en: {
     template: 'the design', photo: 'the cover photo', color: 'the color', 'hero.title': 'the cover title', 'hero.lead': 'the cover text', 'hero.kicker': 'the line above the title', meta: 'the title and summary for Google',
-    about: 'the texts about the business', offer: 'the texts about what you offer', menu: 'the menu texts', services: 'the services texts', products: 'the products texts', stays: 'the lodging and tours texts', included: 'the texts about what is included',
+    about: 'the texts about the business', offer: 'the texts about what you offer', menu: 'the menu texts', services: 'the services texts', products: 'the products texts', stays: 'the texts about what you offer', included: 'the texts about what is included',
     why: 'the texts on why to choose you', team: 'the team texts', howto: 'the texts on how to buy', gallery: 'the gallery texts', visit: 'the location and hours texts', contact: 'the contact texts',
     'business.name': 'the business name', 'business.description': 'the description', 'contact.whatsapp': 'the WhatsApp number', 'contact.phone': 'the phone number', 'contact.email': 'the email', 'location.address': 'the address', 'location.area': 'the area', hours: 'the opening hours', social: 'the social links', items: 'the list of products or services',
   },
@@ -68,7 +68,7 @@ function shownTexts(r: Renderer, facts: Facts, given: GivenSlots): { slots: Slot
   const slots = shownSlots(r, tpl, facts);
   const texts: Texts = {};
   for (const lang of facts.languages) {
-    const plain = r.fallbackSlots(tpl, facts, lang);
+    const plain = r.resolveSlots(tpl, facts, lang, given[lang]);
     texts[lang] = Object.fromEntries(slots.map((s) => [s.id, String(given[lang]?.[s.id] ?? plain[s.id] ?? '')]));
   }
   return { slots, texts };
@@ -125,7 +125,8 @@ export function buildRevise(r: Renderer, facts: Facts, given: GivenSlots, messag
 
 export interface Revision {
   changes: Changes;
-  proposed: { path: string; from: unknown; to: unknown }[];
+  /** `plain`: `to` is the plain wording the page would show now. Accepted, the text is no longer a written one. */
+  proposed: { path: string; from: unknown; to: unknown; plain?: true }[];
   /** What the model says it couldn't do (plain text). */
   notDone: string;
   /** Values dropped by the checks. */
@@ -259,9 +260,13 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
 
   // Written texts that say an old fact and that the model didn't mention: propose the plain wording for them.
   if (next) {
-    for (const s of staleTexts(r, facts, next.facts, next.given)) {
+    const upcoming = [
+      ...out.changes.texts,
+      ...out.proposed.filter((p) => p.path.startsWith('texts.')).map((p) => ({ lang: p.path.split('.')[1] as Lang, slot: p.path.split('.').slice(2).join('.'), text: String(p.to) })),
+    ];
+    for (const s of staleTexts(r, facts, next.facts, next.given, upcoming)) {
       const path = `texts.${s.lang}.${s.slot}`;
-      if (!out.proposed.some((p) => p.path === path) && !out.changes.texts.some((t) => t.lang === s.lang && t.slot === s.slot)) out.proposed.push({ path, from: String(given[s.lang]![s.slot]), to: s.text });
+      if (!out.proposed.some((p) => p.path === path) && !out.changes.texts.some((t) => t.lang === s.lang && t.slot === s.slot)) out.proposed.push({ path, from: String(given[s.lang]![s.slot]), to: s.text, plain: true });
     }
   }
 
@@ -278,7 +283,7 @@ export interface Applied {
 }
 
 /** The draft with the changes and the accepted values. Throws when the resulting facts are not valid. */
-export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Changes, accepted: { path: string; to: unknown }[]): Applied {
+export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Changes, accepted: { path: string; to: unknown; plain?: true }[]): Applied {
   const f = structuredClone(facts) as Facts & Record<string, unknown>;
   const g = structuredClone(given);
   // No text: the slot goes back to plain wording.
@@ -286,10 +291,10 @@ export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Ch
   if (c.template) f.template = c.template;
   if (c.photo) f.photo = c.photo;
   if (c.color) f.brand = { ...f.brand, color: c.color };
-  for (const { path, to } of accepted) {
+  for (const { path, to, plain } of accepted) {
     if (path.startsWith('texts.')) {
       const [, lang, ...slot] = path.split('.');
-      if (facts.languages.includes(lang as Lang)) setText(lang as Lang, slot.join('.'), String(to));
+      if (facts.languages.includes(lang as Lang)) setText(lang as Lang, slot.join('.'), plain ? '' : String(to)); // plain wording follows the other texts, so it isn't kept
       continue;
     }
     if (!([...FACT_PATHS, ...LISTS] as string[]).includes(path)) continue;
@@ -317,20 +322,29 @@ export function applyChanges(r: Renderer, facts: Facts, given: GivenSlots, c: Ch
   return { facts: r.validateFacts(f), given: g };
 }
 
-/** Written texts that say something of the old facts that is not in the new ones, with the plain wording for each. */
-export function staleTexts(r: Renderer, before: Facts, after: Facts, given: GivenSlots): { lang: Lang; slot: string; text: string }[] {
+/**
+ * Written texts that say something of the old facts that is not in the new ones, with the plain wording for each, as
+ * the page will show it without them and with the `upcoming` texts.
+ */
+export function staleTexts(r: Renderer, before: Facts, after: Facts, given: GivenSlots, upcoming: { lang: Lang; slot: string; text: string }[] = []): { lang: Lang; slot: string; text: string }[] {
   const tpl = r.loadTemplate(after.template);
   const allowed = keepsFacts(r, tpl, before, after);
   const out: { lang: Lang; slot: string; text: string }[] = [];
   for (const lang of after.languages) {
-    const plain = r.fallbackSlots(tpl, after, lang);
+    const stale: string[] = [];
     for (const s of tpl.manifest.slots) {
       const t = given[lang]?.[s.id];
       if (typeof t !== 'string' || !t) continue;
       const heading = { heading: s.type === 'heading' };
       // Informal Spanish (staff may write freely) is not about this change: it is only checked for 'es'.
-      if (!allowed(t, lang === 'es' ? undefined : lang, heading)) out.push({ lang, slot: s.id, text: String(plain[s.id] ?? '') });
+      if (!allowed(t, lang === 'es' ? undefined : lang, heading)) stale.push(s.id);
     }
+    const left = { ...given[lang] };
+    for (const id of stale) delete left[id];
+    for (const t of upcoming) if (t.lang === lang) left[t.slot] = t.text;
+    // Sections that aren't shown have only their own plain wording.
+    const plain = { ...r.fallbackSlots(tpl, after, lang), ...r.resolveSlots(tpl, after, lang, left) };
+    for (const slot of stale) out.push({ lang, slot, text: String(plain[slot] ?? '') });
   }
   return out;
 }

@@ -230,7 +230,7 @@ export function formSuite(stores: () => Promise<Stores>): void {
     const d = await w.prepare(1);
     const c = await w.revise(d, { color: '#1f3f6b' });
     expect(c.changes_left).toBe(0);
-    await expect(w.revise(c, { color: '#7a2e52' })).rejects.toMatchObject({ code: 'cap' });
+    await expect(w.revise(c, { color: '#7a2e52' })).rejects.toMatchObject({ code: 'changes_used' });
     expect(await w.form.preview(w.site, CLIENT)).toMatchObject({ state: 'ready', revision: 2, changes_left: 0 });
     const q = await w.revise(c, { facts: [{ path: 'contact.phone', value: '+50622223333' }], color: '#7a2e52' }, 'teléfono 2222 3333, y otro color');
     const c2 = await w.accept(q, ['contact.phone']);
@@ -248,6 +248,28 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect((await w.ledger.claimHelper(helper)).ok).toBe(true);
     expect((await w.ledger.claimHelper(helper)).ok).toBe(false);
     expect((await w.ledger.claim({ serviceId: w.serviceId, staff: false, provider: 'x', model: 'm', reservedUsd: 0.01, monthlyLimitUsd: 10_000 })).ok).toBe(true); // nor the one draft
+  });
+
+  it('more items than a site takes: says the limit, and the rest of the message goes on', async () => {
+    const w = await world();
+    const items = Array.from({ length: 9 }, () => ({ name: 'Mesa', text: '', price: '' }));
+    const d = await w.prepare(1);
+    const n = await w.revise(d, { items_changed: true, items }, 'nueve mesas');
+    expect(n).toMatchObject({ outcome: 'nothing', changes_left: 3 });
+    expect(n.reply).toContain('hasta 8');
+    const c = await w.revise(d, { color: '#1f3f6b', items_changed: true, items }, 'nueve mesas y azul');
+    expect(c).toMatchObject({ outcome: 'changed', changed: ['el color'] });
+    expect(c.reply).toContain('hasta 8');
+    const eight = await w.revise(c, { items_changed: true, items: items.slice(1) }, 'ocho mesas');
+    expect(eight).toMatchObject({ outcome: 'confirm' });
+  });
+
+  it('another business and template without new texts: says that old texts may be left', async () => {
+    const w = await world({ maxCalls: 3 }); // nothing left to write new texts
+    const value = 'Fabricamos sillas nuevas.';
+    const q = await w.revise(await w.prepare(1), { template: 'tienda', facts: [{ path: 'business.description', value }] }, value);
+    const c = await w.accept(q, (q.proposed as { path: string }[]).map((p) => p.path));
+    expect(c.reply).toContain('todavía pueden hablar de lo anterior');
   });
 
   it('another template without new texts does not say that they were written again', async () => {

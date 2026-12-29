@@ -19,6 +19,9 @@ const LISTS = ['hours', 'social', 'items'] as const;
 const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const NETWORKS = ['instagram', 'facebook', 'tiktok', 'youtube', 'linkedin', 'x'];
 
+/** The most items the facts take (lib/facts.mjs in the templates). */
+const MAX_ITEMS = 8;
+
 export const REPLY = {
   es: {
     confirm: 'Antes de cambiar estos datos, confirme que están bien.',
@@ -27,6 +30,8 @@ export const REPLY = {
     kept: 'Dejé todo como estaba.',
     partly: 'Una parte no la pude aplicar. Escríbala de otra forma, con los datos completos.',
     noneLeft: 'Ya usó los cambios incluidos, así que solo puedo corregir datos; lo demás de su mensaje no lo cambié.',
+    tooManyItems: `La página muestra hasta ${MAX_ITEMS} productos o servicios. Escríbame cuáles quiere que aparezcan.`,
+    leftover: 'Algunos textos no se pudieron escribir de nuevo y todavía pueden hablar de lo anterior. Revíselos, por favor.',
     rewritten: 'El nuevo diseño tiene lugares con textos nuevos. Revíselos, por favor.',
     done: 'Listo. Cambié',
   },
@@ -37,6 +42,8 @@ export const REPLY = {
     kept: 'I left everything as it was.',
     partly: 'I could not apply one part. Please write it another way, with the full details.',
     noneLeft: 'You have used the included changes, so I can only correct details; I did not change the rest of your message.',
+    tooManyItems: `The page shows up to ${MAX_ITEMS} products or services. Tell me which ones you want on it.`,
+    leftover: 'Some texts could not be written again and may still be about what you did before. Please check them.',
     rewritten: 'The new design has places with new texts. Please check them.',
     done: 'Done. I changed',
   },
@@ -132,6 +139,8 @@ export interface Revision {
   notDone: string;
   /** Values dropped by the checks. */
   rejected: number;
+  /** The message lists more items than a site takes. */
+  tooManyItems?: true;
 }
 
 const digits = (s: string) => s.replace(/\D/g, '');
@@ -218,7 +227,8 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
   }
   if (j.items_changed === true) {
     const items = rows(j.items).map((x) => ({ name: stripMarkup(x.name), ...(stripMarkup(x.text) ? { text: stripMarkup(x.text) } : {}), ...(stripMarkup(x.price) ? { price: stripMarkup(x.price) } : {}) }));
-    propose('items', listOf(items));
+    if (items.length > MAX_ITEMS) out.tooManyItems = true;
+    else propose('items', listOf(items));
     const second = rows(j.items_second).map((x) => ({ name: stripMarkup(x.name), text: stripMarkup(x.text) }));
     if (second.length === items.length && second.length && out.proposed.some((p) => p.path === 'items')) out.changes.itemsSecond = second;
   }

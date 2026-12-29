@@ -188,7 +188,7 @@ The client area's form can prepare a site without publishing it, show it, change
 | `preview` | nothing else | `exists`, `state` (`working`, `ready`, `failed`), `failed_action`, `last_request`, and the draft with its open question. Reads the database only |
 | `publish_draft` | `draft_id`, `revision` | As `publish` |
 
-Errors besides those of `publish`: `draft_gone` (410), `draft_changed` (409, a newer revision exists), `cap` (409, no changes or budget left; the draft can still be published), `prepare_failed` (502), `not_available` (409).
+Errors besides those of `publish`: `draft_gone` (410), `draft_changed` (409, a newer revision exists), `changes_used` (409, the included changes are used up and the message has no new fact; details can still be corrected), `cap` (409, no more messages; the draft can still be published), `prepare_failed` (502), `not_available` (409).
 
 - **Nothing is written to the site before `publish_draft`.** `prepare` reads it for the same check as `publish`. `publish_draft` makes that check again, also refuses when the site's starter release is not the one the draft was made on, makes no AI call and writes the stored files. The same call again returns the first answer, also when the first one could not be noted: the files of the draft are then the live ones.
 - **One draft per site.** A `prepare` replaces it, under a new id, only once the new one is ready. The same `request` again never starts a second one. One call at a time per service (`busy`, the lock of `publish`), and at most three of these calls at once per instance, counted apart from publishes; a call found working while nobody holds that lock was cut off, and counts as failed.

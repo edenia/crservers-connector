@@ -173,18 +173,18 @@ export class StarterForm {
         out.done(r.rejected && !r.proposed.length && !phrases(r.changes, [], lang).length ? 'rejected' : 'ai');
         const counts = phrases(r.changes, [], lang).length > 0;
         if (counts && left <= 0) {
-          if (!r.proposed.length) throw new StarterError('cap', 'The changes included with this draft are used up; it can still be published');
+          if (!r.proposed.length) throw new StarterError('changes_used', 'The changes included with this draft are used up; details can still be corrected');
           r.changes = { texts: [], ...(r.changes.itemsSecond ? { itemsSecond: r.changes.itemsSecond } : {}) };
           r.notDone = REPLY[lang].noneLeft;
         }
-        const note = r.notDone || (r.rejected ? REPLY[lang].partly : '');
+        const note = r.tooManyItems ? REPLY[lang].tooManyItems : r.notDone || (r.rejected ? REPLY[lang].partly : '');
         if (r.proposed.length) {
           const proposal = { id: newId(), proposed: r.proposed, waiting: r.changes };
           const until = await this.d.store.ask(site.id, cur.draftId, cur.revision, proposal);
           if (!until) throw new StarterError('draft_gone', 'The draft is gone');
           return { ok: true, outcome: 'confirm', draft_id: cur.draftId, revision: cur.revision, proposal_id: proposal.id, proposed: proposal.proposed, reply: [REPLY[lang].confirm, note].filter(Boolean).join(' '), draft_expires_at: until, changes_left: Math.max(0, left), hidden_sections: [] };
         }
-        if (!counts) return this.nothing(cur, r.notDone || REPLY[lang].nothing);
+        if (!counts) return this.nothing(cur, r.tooManyItems ? note : r.notDone || REPLY[lang].nothing);
         return this.change(site, cur, r.changes, [], lang, startedAt, note);
       });
     });
@@ -222,18 +222,21 @@ export class StarterForm {
     for (const s of stale) delete given[s.lang]![s.slot];
     let kind = cur.kind;
     let rewritten = false;
+    let leftover = false;
     if (changes.template) {
       const written = await this.texts(site, facts, 'revise', cur.revision + 1);
       // Without new texts, the ones both templates share stay.
       // A language whose texts failed keeps its old ones too: a change never drops a language.
       facts = { ...facts, photo: written.facts.photo };
+      // With a new description, the texts of a language that couldn't be written anew may be about another business.
+      const another = accepted.some((a) => a.path === 'business.description');
+      leftover = another && facts.languages.some((l) => !(written.kind === 'ai' && written.given[l]) && Object.values(given[l] ?? {}).some((t) => typeof t === 'string' && t));
       if (written.kind === 'ai') {
         // Texts asked for in the same message win over the newly written ones.
         const slots = new Set(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => s.id));
         // What the page already says stays where the new template has the same place: the owner has read it, and may have
         // asked for it. The new texts fill the other places. With a new description the business may be another one, and old
         // texts can say so in ordinary words that staleTexts doesn't know: then none of them stays.
-        const another = accepted.some((a) => a.path === 'business.description');
         const max = new Map(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => [s.id, s.max]));
         const before = given;
         given = { ...given };
@@ -257,7 +260,7 @@ export class StarterForm {
     const saved = await this.save(site, { ...draft, facts, given, kind, revision: cur.revision + 1, changesUsed: cur.changesUsed + (counts ? 1 : 0) }, files, startedAt, lang);
     const { photo, ...others } = changes;
     const changed = phrases({ ...others, ...(photo && photo === facts.photo ? { photo } : {}), texts: [...changes.texts, ...stale] }, accepted.map((a) => a.path), lang);
-    return { ...saved, outcome: 'changed', changed, reply: revisedReply(lang, changed, [rewritten ? REPLY[lang].rewritten : '', note]) };
+    return { ...saved, outcome: 'changed', changed, reply: revisedReply(lang, changed, [rewritten ? REPLY[lang].rewritten : '', leftover ? REPLY[lang].leftover : '', note]) };
   }
 
   /** Nothing changed: the draft and its open question stay as they are, and no change is used up. */
@@ -327,7 +330,7 @@ export class StarterForm {
       return out;
     } catch (e) {
       // The client's own limits and an outdated page are answers, not failures of the call.
-      const answered = e instanceof StarterError && (e.code === 'cap' || e.code === 'draft_changed' || e.code === 'draft_gone');
+      const answered = e instanceof StarterError && (e.code === 'cap' || e.code === 'changes_used' || e.code === 'draft_changed' || e.code === 'draft_gone');
       await this.d.store.end(site.id, answered ? 'ready' : 'failed', call).catch(() => undefined);
       throw e;
     }

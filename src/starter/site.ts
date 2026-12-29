@@ -23,7 +23,7 @@ export const STARTER_RELEASE_BY = 'Sitio inicial / Starter site';
 /** Author of the draft changes inside the starter release. */
 const STARTER_DRAFT_BY = 'CR Servers';
 
-export type StarterErrorCode = 'not_placeholder' | 'bad_facts' | 'site_frozen' | 'busy' | 'publish_failed' | 'draft_gone' | 'draft_changed' | 'cap' | 'not_available' | 'prepare_failed';
+export type StarterErrorCode = 'not_placeholder' | 'bad_facts' | 'site_frozen' | 'busy' | 'publish_failed' | 'draft_gone' | 'draft_changed' | 'cap' | 'changes_used' | 'not_available' | 'prepare_failed';
 
 export class StarterError extends Error {
   constructor(

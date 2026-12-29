@@ -4,6 +4,11 @@ import { rewriteHtml } from '../src/preview/preview.js';
 const P = '/p/tok';
 
 describe('rewriteHtml', () => {
+  it('rewrites the image a page asks for early', () => {
+    const out = rewriteHtml('<head><link rel="preload" as="image" href="/images/a-800.webp" imagesrcset="/images/a-800.webp 800w, /images/a.webp 1440w"></head>', 'example.com', P, 'es');
+    expect(out).toContain(`imagesrcset="${P}/images/a-800.webp 800w, ${P}/images/a.webp 1440w"`);
+  });
+
   it('rewrites every candidate of a srcset written over several lines', () => {
     const html = `<picture><source type="image/webp" srcset="
       /images/a-480.webp   480w,

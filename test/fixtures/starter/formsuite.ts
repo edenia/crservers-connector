@@ -257,12 +257,12 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(c.reply).toBe('Listo. Cambié el diseño.');
   });
 
-  it('another template: the texts are written again and texts asked for in the message win', async () => {
+  it('another template: new places get texts and texts asked for in the message win', async () => {
     const w = await world();
     const d = await w.prepare(1);
     const c = await w.revise(d, { template: 'tienda', texts: [{ lang: 'es', slot: 'hero__title', text: 'Nuestra tienda', follows_fact: false }] }, 'hágalo como una tienda');
     expect((c.facts as Facts).template).toBe('tienda');
-    expect(c.reply).toContain('los textos se escribieron de nuevo');
+    expect(c.reply).toContain('textos nuevos');
     expect(await w.page(c)).toContain('Nuestra tienda');
     expect(await w.page(c)).toContain('Texto escrito para products');
   });
@@ -330,6 +330,17 @@ export function formSuite(stores: () => Promise<Stores>): void {
     await w.starter.put({ ...st, facts: { ...st.facts, template: 'general', photo: 'desk-lamp', business: { ...st.facts.business, name: 'Muebles Ejemplo' } } }, await w.starter.now());
     const l = await w.form.prepare({ site: w.site, withFs: w.withFs, clientId: CLIENT, request: REQ(3), choose: [] });
     expect((l.facts as Facts).photo).toBe('workshop-bench');
+  });
+
+  it('another template: a text the owner asked for earlier stays, and new places get new texts', async () => {
+    const w = await world({ changes: 9 });
+    const d = await w.revise(await w.prepare(1), { texts: [{ lang: 'es', slot: 'hero__lead', text: 'Muebles hechos con calma.', follows_fact: false }] }, 'ponga: Muebles hechos con calma');
+    const c = await w.revise(d, { template: 'tienda' }, 'hágalo como una tienda');
+    expect(c).toMatchObject({ outcome: 'changed' });
+    expect(String(c.reply)).toContain('textos nuevos');
+    const page = await w.page(c);
+    expect(page).toContain('Muebles hechos con calma.');
+    expect(page).toContain('Texto escrito para products');
   });
 
   it('another template with a new description: accepted plain wording does not replace the newly written text', async () => {

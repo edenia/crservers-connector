@@ -224,14 +224,26 @@ export class StarterForm {
     let rewritten = false;
     if (changes.template) {
       const written = await this.texts(site, facts, 'revise', cur.revision + 1);
-      rewritten = written.kind === 'ai';
       // Without new texts, the ones both templates share stay.
       // A language whose texts failed keeps its old ones too: a change never drops a language.
       facts = { ...facts, photo: written.facts.photo };
       if (written.kind === 'ai') {
         // Texts asked for in the same message win over the newly written ones.
         const slots = new Set(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => s.id));
-        given = { ...given, ...written.given };
+        // What the page already says stays where the new template has the same place: the owner has read it, and may have
+        // asked for it. The new texts fill the other places. With a new description the business may be another one, and old
+        // texts can say so in ordinary words that staleTexts doesn't know: then none of them stays.
+        const another = accepted.some((a) => a.path === 'business.description');
+        const max = new Map(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => [s.id, s.max]));
+        const before = given;
+        given = { ...given };
+        for (const l of facts.languages) {
+          // The items' wording belongs to the items, not to the design (applyChanges drops it when they change).
+          const old = Object.entries(before[l] ?? {}).filter(([id, t]) => (id === 'items' ? !!t : typeof t === 'string' && t && [...t].length <= (max.get(id) ?? 0) && !another));
+          if (!written.given[l]) continue;
+          given[l] = { ...written.given[l], ...Object.fromEntries(old) };
+          rewritten ||= Object.entries(written.given[l]!).some(([id, t]) => typeof t === 'string' && t && given[l]![id] === t && before[l]?.[id] !== t);
+        }
         for (const t of changes.texts) if (slots.has(t.slot) && facts.languages.includes(t.lang)) (given[t.lang] ??= {})[t.slot] = t.text;
         for (const a of accepted) {
           const [, l, ...slot] = a.path.startsWith('texts.') ? a.path.split('.') : [];

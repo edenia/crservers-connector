@@ -4,6 +4,7 @@ import { MemoryDraftLedger } from '../src/starter/budget.js';
 import { StarterDrafter, worstCaseUsd, type DraftSettings } from '../src/starter/draft.js';
 import { stripMarkup } from '../src/starter/sanitize.js';
 import { buildRequest, titleHint, shownSlots, type DraftRequest } from '../src/starter/prompt.js';
+import { contradicts } from '../src/starter/validate.js';
 import { AnthropicDraftProvider, OpenAIDraftProvider, ProviderError, type DraftCall, type DraftProvider } from '../src/starter/providers.js';
 import { loadRenderer, type Facts, type Renderer } from '../src/starter/templates.js';
 
@@ -183,17 +184,51 @@ describe('hostile or invented output', () => {
     expect(res.outcome).toBe('failed');
   });
 
-  it('drops a slot in both languages when the two versions carry different facts', async () => {
+  it('keeps both versions when only one names the business or gives a number', async () => {
     const p = new FakeProvider((req) => {
       const a = reviewedAnswer(req);
-      if (req.lang === 'en') {
-        const k = [...req.keys].find(([, s]) => s.id === 'about.body')![0];
-        (a.json as Record<string, string>)[k] = 'A woodworking shop that restores furniture.'; // no "Taller Los Robles" here
-      }
+      const json = a.json as Record<string, string>;
+      const k = (id: string) => [...req.keys].find(([, s]) => s.id === id)![0];
+      json[k('hero.lead')] = req.lang === 'es' ? 'Muebles a la medida en San Ramón.' : 'Made-to-measure furniture.';
       return a;
     });
     const { d } = drafter(p);
-    const res = await d.draft({ serviceId: 4, staff: false, tpl: r.loadTemplate('general'), facts: fullFacts });
+    const res = await d.draft({ serviceId: 6, staff: false, tpl: r.loadTemplate('general'), facts: { ...structuredClone(fullFacts), location: { ...fullFacts.location, area: 'San Ramón' } } });
+    expect(res.given.es!['hero.lead']).toBe('Muebles a la medida en San Ramón.');
+    expect(res.given.en!['hero.lead']).toBe('Made-to-measure furniture.');
+    expect(contradicts('desde ₡4 500', 'from ₡4,500')).toBe(false);
+    expect(contradicts('desde ₡4 500', 'from ₡500')).toBe(true);
+    expect(contradicts('6 cabinas a 200 metros', 'Cabins 200 meters away')).toBe(false);
+    expect(contradicts('Abrimos a las 8', 'We open at 9')).toBe(true);
+    expect(contradicts('a@x.example', 'b@x.example')).toBe(true);
+  });
+
+  it('drops an English heading that leaves out the place the Spanish one names: it may name another', async () => {
+    const p = new FakeProvider((req) => {
+      const a = reviewedAnswer(req);
+      const json = a.json as Record<string, string>;
+      const k = (id: string) => [...req.keys].find(([, s]) => s.id === id)![0];
+      json[k('hero.title')] = req.lang === 'es' ? 'Muebles en Santa Ana' : 'Furniture in Monteverde';
+      json[k('about.title')] = req.lang === 'es' ? 'Muebles de Santa Ana' : 'Furniture from Santa Ana';
+      return a;
+    });
+    const { d } = drafter(p);
+    const res = await d.draft({ serviceId: 7, staff: false, tpl: r.loadTemplate('general'), facts: fullFacts });
+    expect(res.given.es!['hero.title']).toBe('Muebles en Santa Ana');
+    expect(res.given.en!['hero.title']).toBeUndefined();
+    expect(res.given.en!['about.title']).toBe('Furniture from Santa Ana');
+  });
+
+  it('drops a slot in both languages when the two versions carry different facts', async () => {
+    const p = new FakeProvider((req) => {
+      const a = reviewedAnswer(req);
+      const k = [...req.keys].find(([, s]) => s.id === 'about.body')![0];
+      (a.json as Record<string, string>)[k] = req.lang === 'es' ? 'Tenemos 5 bancos.' : 'We have 3 benches.'; // each number is in the facts
+      return a;
+    });
+    const { d } = drafter(p);
+    const f = { ...structuredClone(fullFacts), business: { ...fullFacts.business, description: 'Tenemos 5 bancos y 3 mesas de trabajo.' } };
+    const res = await d.draft({ serviceId: 4, staff: false, tpl: r.loadTemplate('general'), facts: f });
     expect(res.given.es!['about.body']).toBeUndefined();
     expect(res.given.en!['about.body']).toBeUndefined();
     expect(res.given.es!['hero.title']).toBeDefined();

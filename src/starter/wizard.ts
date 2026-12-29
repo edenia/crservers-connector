@@ -232,14 +232,14 @@ export class StarterForm {
         const slots = new Set(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => s.id));
         // What the page already says stays where the new template has the same place: the owner has read it, and may have
         // asked for it. The new texts fill the other places. With a new description the business may be another one, and old
-        // texts can say so in ordinary words that staleTexts doesn't know: then the new texts win.
+        // texts can say so in ordinary words that staleTexts doesn't know: then none of them stays.
         const another = accepted.some((a) => a.path === 'business.description');
         const max = new Map(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => [s.id, s.max]));
         const before = given;
         given = { ...given };
         for (const l of facts.languages) {
           // The items' wording belongs to the items, not to the design (applyChanges drops it when they change).
-          const old = Object.entries(before[l] ?? {}).filter(([id, t]) => (id === 'items' ? !!t : typeof t === 'string' && t && [...t].length <= (max.get(id) ?? 0) && !(another && written.given[l]?.[id])));
+          const old = Object.entries(before[l] ?? {}).filter(([id, t]) => (id === 'items' ? !!t : typeof t === 'string' && t && [...t].length <= (max.get(id) ?? 0) && !another));
           if (!written.given[l]) continue;
           given[l] = { ...written.given[l], ...Object.fromEntries(old) };
           rewritten ||= Object.entries(written.given[l]!).some(([id, t]) => typeof t === 'string' && t && given[l]![id] === t && before[l]?.[id] !== t);

@@ -35,14 +35,14 @@ export interface Stores {
 type Answers = (req: DraftRequest) => unknown;
 
 /** A stand-in for the AI: picks a template, writes every slot, and answers a message with `revise`. */
-function provider(seen: DraftRequest[], revise: { json: unknown; raw: unknown }, during: { run?: (r: DraftRequest) => Promise<void> }): { name: 'openai'; model: string; call: (r: DraftRequest) => Promise<{ json: unknown; inputTokens: number; outputTokens: number }> } {
+function provider(seen: DraftRequest[], revise: { json: unknown; raw: unknown; texts?: Record<string, string> }, during: { run?: (r: DraftRequest) => Promise<void> }): { name: 'openai'; model: string; call: (r: DraftRequest) => Promise<{ json: unknown; inputTokens: number; outputTokens: number }> } {
   const answer: Answers = (r) => {
     const props = r.schema.properties as Record<string, { enum?: string[] }>;
     if ('not_done' in props && revise.raw !== undefined) return revise.raw;
     if ('not_done' in props) return { texts: [], template: '', photo: '', color: '', facts: [], hours_changed: false, hours: [], social_changed: false, social: [], items_changed: false, items: [], items_second: [], not_done: '', ...(revise.json as object) };
     if ('template' in props) return { template: 'servicios' };
     const texts = Object.fromEntries([...r.keys].map(([k, s]) => [k, r.lang === 'es' ? `Texto escrito para ${s.id.split('.')[0]}` : `Written text for ${s.id.split('.')[0]}`]));
-    return { ...texts, ...(r.wantItems ? { items: facts.items!.map(() => ({ name: 'Item', text: 'text' })) } : {}), ...(r.photoIds.length ? { photo: r.photoIds[1] } : {}) };
+    return { ...texts, ...revise.texts, ...(r.wantItems ? { items: facts.items!.map(() => ({ name: 'Item', text: 'text' })) } : {}), ...(r.photoIds.length ? { photo: r.photoIds[1] } : {}) };
   };
   return {
     name: 'openai', model: 'test-model',
@@ -65,7 +65,7 @@ export function formSuite(stores: () => Promise<Stores>): void {
     const site = { id: randomUUID(), serviceId, domain: DOMAIN, status: 'active', kind: 'main', protectedDirs: [] } as unknown as Site;
     await s.addSite(site);
     const seen: DraftRequest[] = [];
-    const say = { json: {} as unknown, raw: undefined as unknown };
+    const say: { json: unknown; raw: unknown; texts?: Record<string, string> } = { json: {}, raw: undefined };
     const during: { run?: (r: DraftRequest) => Promise<void> } = {};
     const p = o.ai === false ? null : provider(seen, say, during);
     const ai = { enabled: true, maxOutputTokens: 1000, maxUsdPerDraft: 0.5, monthlyUsd: 10_000, timeoutMs: 2000, priceInPerMTok: 1, priceOutPerMTok: 5 };
@@ -358,9 +358,13 @@ export function formSuite(stores: () => Promise<Stores>): void {
     const d = await w.revise(await w.prepare(1, { facts: own }), { texts: [{ lang: 'es', slot: 'hero__lead', text: 'Dejamos las camas viejas como nuevas.', follows_fact: false }] });
     expect(await w.page(d)).toContain('camas viejas como nuevas');
     const value = 'Fabricamos sillas nuevas.';
+    // The newly written cover text is refused (it has a number that is in no fact): the old one must not come back.
+    w.say.texts = { hero__lead: 'Más de 987 sillas.' };
     const q = await w.revise(d, { template: 'tienda', facts: [{ path: 'business.description', value }] }, `Ya no reparamos camas. ${value} Otro diseño.`);
     const c = await w.accept(q, (q.proposed as { path: string }[]).map((p) => p.path));
     expect(await w.page(c)).not.toContain('camas');
+    expect(await w.page(c)).not.toContain('987');
+    expect(await w.page(c)).toContain('Texto escrito para about');
   });
 
   it('another template with a new description: accepted plain wording does not replace the newly written text', async () => {

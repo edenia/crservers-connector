@@ -22,8 +22,6 @@ export interface FactIndex {
   /** Digit runs of every fact string, and each fact's digits joined (phones, prices). */
   digits: string[];
   emails: Set<string>;
-  /** Folded fact phrases that name things (business name, area), compared across languages. */
-  names: string[];
   /** Opening hours as said on a clock; they count only where a text gives a time. */
   clock: Set<number>;
 }
@@ -38,11 +36,9 @@ export function indexFacts(facts: Partial<Facts> | Record<string, unknown>): Fac
     const all = digitsOf(s);
     if (all) digits.push(all);
   }
-  const f = facts as Partial<Facts>;
   const emails = new Set(strs.filter((s) => /^[^\s@]+@[^\s@]+$/.test(s)).map((s) => s.toLowerCase()));
-  const names = [f.business?.name, f.location?.area].filter((x): x is string => typeof x === 'string' && x.trim().length > 1).map(fold);
   const clock = new Set((facts as { clock?: number[] }).clock ?? []);
-  return { words, digits, emails, names, clock };
+  return { words, digits, emails, clock };
 }
 
 /** The hours of the opening times as people say them: "15:00" is 15 and also 3. */
@@ -113,11 +109,9 @@ function factStringsHave(idx: FactIndex, domain: string): boolean {
   return fold(domain).split('.').every((p) => idx.words.has(p));
 }
 
-/** Numbers and named facts a text mentions, to check that both languages carry the same facts. */
-export function factMentions(text: string, idx: FactIndex): string {
-  const t = fold(text);
-  const nums = (text.match(/\d+/g) ?? []).sort();
-  const names = idx.names.filter((n) => t.includes(n)).sort();
-  const emails = (text.match(/[^\s@]+@[^\s@]+/g) ?? []).map((e) => e.toLowerCase()).sort();
-  return JSON.stringify([nums, names, emails]);
+/** Whether two versions of a text each give a number or an email that the other doesn't (one that only says less is fine). */
+export function contradicts(x: string, y: string): boolean {
+  const said = (t: string) => new Set([...(t.match(/[^\s@]+@[^\s@]+/g) ?? []).map((e) => e.toLowerCase()), ...(t.replace(/[^\s@]+@[^\s@]+/g, ' ').match(/\d+/g) ?? [])]);
+  const [a, b] = [said(x), said(y)];
+  return [...a].some((v) => !b.has(v)) && [...b].some((v) => !a.has(v));
 }

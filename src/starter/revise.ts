@@ -105,6 +105,7 @@ export function buildRevise(r: Renderer, facts: Facts, given: GivenSlots, messag
     '- Use only what is in the site block or in the message. Never invent prices, numbers, dates, awards, reviews, names, places, contact details or promises.',
     `- texts: whole new texts for their slot. ${facts.languages.length > 1 ? 'The site has two languages: change both, with the same facts in both. ' : ''}Spanish as used in Costa Rica, always "usted" (never "tú" or "vos"). Plain text: no HTML, Markdown, emoji or links. Limits in characters: ${slots.map((x) => `${slotKey(x.id)} ${x.max}`).join(', ')}.`,
     '- A phone, an address, hours, a price or an item is a fact: change it in facts, hours, social or items, not in a text. If a text repeats the old value, also give that text with the new one and follows_fact true.',
+    '- A wish about how something is written (shorter, friendlier, less formal) is about the texts: change the ones the page shows, never business.description for it. business.description changes only when the message says something new about the business itself.',
     '- hours, social and items: the whole new list, unchanged entries included, exactly as they were. Phones in the form +50688887777 (Costa Rica when no country is given).',
     '- template: only when the owner asks for another kind of site.',
     '- photo: only one of the photos listed for the template the site will have.',

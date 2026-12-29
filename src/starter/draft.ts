@@ -3,7 +3,7 @@ import { buildRequest, factsForDraft, shownSlots, type DraftRequest } from './pr
 import { ProviderError, type DraftProvider } from './providers.js';
 import { stripMarkup } from './sanitize.js';
 import type { Facts, GivenSlots, Lang, Renderer, SlotSpec, Template } from './templates.js';
-import { checkText, factMentions, indexFacts } from './validate.js';
+import { checkText, contradicts, indexFacts } from './validate.js';
 
 /**
  * The AI first draft (docs/ARCHITECTURE.md, "Starter sites"): one per service, capped, validated, and never
@@ -132,7 +132,7 @@ export class StarterDrafter implements Drafter {
       clearTimeout(timer);
     }
 
-    rejected += crossCheck(given, facts, this.d.renderer, slots);
+    rejected += crossCheck(given, facts, slots);
     const costUsd = round6((inTok * s.priceInPerMTok + outTok * s.priceOutPerMTok) / 1e6 + unknownCost);
     const langsDone = Object.keys(given).length;
     const outcome: DraftOutcome = langsDone === 0 ? 'failed' : langsDone < facts.languages.length || rejected > 0 ? 'partial' : 'ai';
@@ -181,17 +181,19 @@ export class StarterDrafter implements Drafter {
   }
 }
 
-/** With two languages, a slot must carry the same numbers, names and emails in both; otherwise both versions are dropped. */
-function crossCheck(given: GivenSlots, facts: Facts, r: Renderer, slots: SlotSpec[]): number {
+/**
+ * With two languages, a slot that says other numbers or emails in one than in the other is dropped in both. A version that
+ * only leaves some out stays, and so does one that doesn't name the business or its area: each was checked on its own.
+ */
+function crossCheck(given: GivenSlots, facts: Facts, slots: SlotSpec[]): number {
   const [a, b] = facts.languages as [Lang, Lang?];
   if (!b || !given[a] || !given[b]) return 0;
-  const idx = indexFacts(factsForDraft(r, facts, slots, false));
   let n = 0;
   for (const { id } of slots) {
     const x = given[a]![id];
     const y = given[b]![id];
     if (typeof x !== 'string' || typeof y !== 'string') continue;
-    if (factMentions(x, idx) !== factMentions(y, idx)) {
+    if (contradicts(x, y)) {
       delete given[a]![id];
       delete given[b]![id];
       n++;

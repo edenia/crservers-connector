@@ -312,6 +312,23 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(await w.revise(c, { ...eleven, texts: t('hero__lead', 'Le va a gustar.', 'Once here, you stay.') }, 'once productos')).toMatchObject({ outcome: 'changed' });
   });
 
+  it('a list the site cannot take: the title and intro over the list wait too, unless the owner wrote them', async () => {
+    const w = await world({ changes: 6 });
+    const d = await w.prepare(1);
+    const section = { general: 'offer', servicios: 'services', restaurante: 'menu', tienda: 'products', turismo: 'stays' }[(d.facts as Facts).template]!;
+    const list = { items_changed: true, items: Array.from({ length: 9 }, (_, i) => ({ name: `Recorrido ${'abcdefghi'[i]}`, text: '', price: '' })) };
+    const t = (slot: string, a: string, b: string) => [{ lang: 'es', slot, text: a, follows_fact: false }, { lang: 'en', slot, text: b, follows_fact: false }];
+    // Nothing in them names the list or says how many.
+    const n = await w.revise(d, { ...list, texts: [...t(`${section}__title`, 'Elija lo suyo', 'Choose yours'), ...t(`${section}__lead`, 'Con gusto le ayudamos.', 'We are happy to help.')] }, 'Show these nine tours');
+    expect(n).toMatchObject({ outcome: 'nothing', changes_left: 6 });
+    expect(n.reply).toMatch(/hasta 8.*Si también pidió cambios en los textos/);
+    const c = await w.revise(d, { ...list, texts: [...t(`${section}__title`, 'Elija lo suyo', 'Choose yours'), ...t('hero__lead', 'Con gusto le ayudamos.', 'We are happy to help.')] }, 'nueve recorridos, y encima el título: «Elija lo suyo».');
+    expect(c).toMatchObject({ outcome: 'changed', changes_left: 5 });
+    expect(await w.page(c)).toContain('Elija lo suyo');
+    expect(c.reply).toContain('hasta 8');
+    expect(c.reply).not.toContain('Si también pidió');
+  });
+
   it('a list the site cannot take with no changes left: does not ask for the texts again', async () => {
     const w = await world({ changes: 1 });
     const c = await w.revise(await w.prepare(1), { color: '#1f3f6b' });

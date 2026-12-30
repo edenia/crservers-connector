@@ -269,14 +269,6 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
   const waits = unusable ? speaksOfList(facts, shown, [...items, ...rows(j.items_second)].map((x) => str(x.name)), items.length) : () => false;
   // A text waits in both languages, so the two pages keep saying the same.
   const waitingSlots = new Set(rows(j.texts).filter((t) => (t.lang === 'es' || t.lang === 'en') && waits(stripMarkup(t.text), [t.lang])).map((t) => str(t.slot)));
-  // The title and intro over the list were written for the new list, also when they name nothing of it. They wait with
-  // it, unless the owner wrote them in the message.
-  if (unusable) {
-    const plain = (x: string) => (x.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
-    const own = ` ${plain(message)} `;
-    const quoted = new Set(rows(j.texts).filter((t) => plain(stripMarkup(t.text)) && own.includes(` ${plain(stripMarkup(t.text))} `)).map((t) => str(t.slot)));
-    for (const t of rows(j.texts)) if (LIST_TEXT.test(str(t.slot)) && !quoted.has(str(t.slot))) waitingSlots.add(str(t.slot));
-  }
 
   for (const f of rows(j.facts)) {
     const path = FACT_PATHS.find((p) => p === f.path);
@@ -321,6 +313,19 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
   // Nor may one that still says the old fact be saved without being shown.
   const allowed = next && keepsFacts(r, tpl, facts, next.facts);
   const byKey = new Map(slots.map((s) => [slotKey(s.id), s]));
+  // The title and intro over the list were written for the new list, also when they name nothing of it, so they wait
+  // with it. Not when the owner wrote them in the message, or when they follow another fact (the business's new name).
+  if (unusable) {
+    const plain = (x: string) => ` ${(x.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ')} `;
+    const own = /["“”«»]/.test(message) || / (sub)?(titulo|title|encabezado|heading|texto|text|frase|sentence|intro\p{L}*) /u.test(plain(message)) ? plain(message) : '';
+    const over = rows(j.texts).filter((t) => LIST_TEXT.test(str(t.slot))).map((t) => ({ slot: str(t.slot), lang: facts.languages.find((l) => l === t.lang), text: stripMarkup(t.text) }));
+    const stays = new Set(over.filter(({ slot, lang, text }) => {
+      const spec = byKey.get(slot);
+      const from = lang && spec ? texts[lang]![spec.id]! : '';
+      return (plain(text).trim() && own.includes(plain(text))) || saysProposed(text) || (allowed && from && !allowed(from, lang, { heading: spec?.type === 'heading' }));
+    }).map((x) => x.slot));
+    for (const { slot } of over) if (!stays.has(slot)) waitingSlots.add(slot);
+  }
   const seen = new Set<string>();
   for (const t of rows(j.texts)) {
     const spec = byKey.get(str(t.slot));

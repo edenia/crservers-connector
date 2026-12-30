@@ -8,6 +8,7 @@ import type { Site } from '../../../src/sites.js';
 import type { DraftLedger } from '../../../src/starter/budget.js';
 import { StarterDrafter } from '../../../src/starter/draft.js';
 import type { DraftRequest } from '../../../src/starter/prompt.js';
+import { readRevise } from '../../../src/starter/revise.js';
 import { StarterSiteService, type ServiceLock, type StarterStore } from '../../../src/starter/site.js';
 import { loadRenderer, type Facts, type Renderer } from '../../../src/starter/templates.js';
 import { StarterForm, type WithFs } from '../../../src/starter/wizard.js';
@@ -315,18 +316,32 @@ export function formSuite(stores: () => Promise<Stores>): void {
   it('a list the site cannot take: the title and intro over the list wait too, unless the owner wrote them', async () => {
     const w = await world({ changes: 6 });
     const d = await w.prepare(1);
-    const section = { general: 'offer', servicios: 'services', restaurante: 'menu', tienda: 'products', turismo: 'stays' }[(d.facts as Facts).template]!;
     const list = { items_changed: true, items: Array.from({ length: 9 }, (_, i) => ({ name: `Recorrido ${'abcdefghi'[i]}`, text: '', price: '' })) };
-    const t = (slot: string, a: string, b: string) => [{ lang: 'es', slot, text: a, follows_fact: false }, { lang: 'en', slot, text: b, follows_fact: false }];
+    const t = (slot: string, a: string, b: string, follows_fact = false) => [{ lang: 'es', slot, text: a, follows_fact }, { lang: 'en', slot, text: b, follows_fact }];
     // Nothing in them names the list or says how many.
-    const n = await w.revise(d, { ...list, texts: [...t(`${section}__title`, 'Elija lo suyo', 'Choose yours'), ...t(`${section}__lead`, 'Con gusto le ayudamos.', 'We are happy to help.')] }, 'Show these nine tours');
+    const n = await w.revise(d, { ...list, texts: [...t('services__title', 'Elija lo suyo', 'Choose yours'), ...t('services__lead', 'Con gusto le ayudamos.', 'We are happy to help.', true)] }, 'Show these nine tours');
     expect(n).toMatchObject({ outcome: 'nothing', changes_left: 6 });
     expect(n.reply).toMatch(/hasta 8.*Si también pidió cambios en los textos/);
-    const c = await w.revise(d, { ...list, texts: [...t(`${section}__title`, 'Elija lo suyo', 'Choose yours'), ...t('hero__lead', 'Con gusto le ayudamos.', 'We are happy to help.')] }, 'nueve recorridos, y encima el título: «Elija lo suyo».');
+    const c = await w.revise(d, { ...list, texts: [...t('services__title', 'Elija su próximo día', 'Choose your next day'), ...t('hero__lead', 'Con gusto le ayudamos.', 'We are happy to help.')] }, 'nueve recorridos y ponga de titulo: elija su proximo dia');
     expect(c).toMatchObject({ outcome: 'changed', changes_left: 5 });
-    expect(await w.page(c)).toContain('Elija lo suyo');
+    expect(await w.page(c)).toContain('Elija su próximo día');
     expect(c.reply).toContain('hasta 8');
     expect(c.reply).not.toContain('Si también pidió');
+  });
+
+  it('a list the site cannot take: the same in every design; the intro still follows a new name', async () => {
+    const { r } = await world();
+    const items = Array.from({ length: 9 }, (_, i) => ({ name: `Recorrido ${'abcdefghi'[i]}`, text: '', price: '' }));
+    for (const [template, section] of [['general', 'offer'], ['servicios', 'services'], ['restaurante', 'menu'], ['tienda', 'products'], ['turismo', 'stays']] as const) {
+      const own = r.validateFacts({ ...facts, template, languages: ['es'], photo: undefined });
+      const read = (message: string, text: string, more: object = {}, given = {}) => readRevise(r, own, given, message, { items_changed: true, items, texts: [{ lang: 'es', slot: `${section}__title`, text, follows_fact: true }], ...more });
+      expect(read('Ponga estos nueve recorridos', 'Elija lo suyo'), template).toMatchObject({ changes: { texts: [] }, proposed: [], waiting: { texts: true } });
+      // A short title that is also in the message, without asking for a title.
+      expect(read('Estos son mis servicios ahora', 'Mis servicios'), template).toMatchObject({ changes: { texts: [] }, waiting: { texts: true } });
+      const named = read('Ahora se llama Casa Verde. Ponga estos nueve recorridos', 'Lo nuevo de Casa Verde', { facts: [{ path: 'business.name', value: 'Casa Verde' }] }, { es: { [`${section}.title`]: `Lo nuevo de ${facts.business.name}` } });
+      expect(named.proposed, template).toContainEqual(expect.objectContaining({ path: `texts.es.${section}.title`, to: 'Lo nuevo de Casa Verde' }));
+      expect(named.proposed.some((p) => 'plain' in p && p.path === `texts.es.${section}.title`)).toBe(false);
+    }
   });
 
   it('a list the site cannot take with no changes left: does not ask for the texts again', async () => {

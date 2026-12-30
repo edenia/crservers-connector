@@ -221,8 +221,8 @@ export function hoursFromAnswer(hours: NonNullable<Facts['hours']>, answer: stri
 export interface CappedCall {
   json: unknown;
   outcome: HelperOutcome;
-  /** Records the final outcome after validation. */
-  done: (o: HelperOutcome) => void;
+  /** Records the final outcome after validation. `rejected`: places and reasons for the log, never the values. */
+  done: (o: HelperOutcome, rejected?: string[]) => void;
 }
 
 /**
@@ -273,11 +273,11 @@ export async function cappedCall(d: { ledger: DraftLedger; provider: DraftProvid
     clearTimeout(timer);
   }
   cost = round6(cost + (inTok * s.priceInPerMTok + outTok * s.priceOutPerMTok) / 1e6);
-  const record = (outcome: HelperOutcome) => {
+  const record = (outcome: HelperOutcome, rejected: string[] = []) => {
     void d.ledger
       .finish(claim.id, { outcome: outcome === 'ai' ? 'ai' : outcome === 'rejected' ? 'rejected' : 'failed', costUsd: cost, inputTokens: inTok, outputTokens: outTok, slots: null, facts: null })
       .catch(() => undefined);
-    log({ service_id: serviceId, action: kind, provider: provider.name, model: provider.model, input_tokens: inTok, output_tokens: outTok, cost_usd: cost, outcome, ...(error ? { error } : {}) });
+    log({ service_id: serviceId, action: kind, provider: provider.name, model: provider.model, input_tokens: inTok, output_tokens: outTok, cost_usd: cost, outcome, ...(error ? { error } : {}), ...(rejected.length ? { rejected } : {}) });
     const warnAt = s.monthlyUsd * 0.8;
     const after = claim.spentBefore + cost;
     if (d.alert && claim.spentBefore < warnAt && after >= warnAt) d.alert({ spentUsd: round6(after), limitUsd: s.monthlyUsd, level: after >= s.monthlyUsd ? 'stop' : 'warn' });
@@ -290,10 +290,10 @@ export async function cappedCall(d: { ledger: DraftLedger; provider: DraftProvid
   return {
     json,
     outcome: 'ai',
-    done: (o) => {
+    done: (o, rejected) => {
       if (recorded) return;
       recorded = true;
-      record(o);
+      record(o, rejected);
     },
   };
 }

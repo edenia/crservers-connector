@@ -66,8 +66,9 @@ const starterSchema = z.object({
   STARTER_AI_HELPER_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
   /**
    * Drafts of the client area's website form (prepare, revise, preview, publish_draft). STARTER_DRAFT_CHANGES: changes
-   * included per draft; no default: 0 = the form's drafts are not available. The per-service cap (AI calls and
-   * dollars, all time) has no default either: 0 = no AI for them (plain drafts, no changes by message).
+   * included per site, until it is published or its draft expires; no default: 0 = the form's drafts are not available.
+   * The per-service cap (AI calls and dollars, all time) has no default either: 0 = no AI for them (plain drafts, no
+   * changes by message).
    */
   STARTER_DRAFT_CHANGES: z.coerce.number().int().nonnegative().default(0),
   STARTER_DRAFT_MAX_CALLS: z.coerce.number().int().nonnegative().default(0),

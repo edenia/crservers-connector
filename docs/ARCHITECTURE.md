@@ -175,7 +175,7 @@ The client area collects the facts in a scripted, chat-style conversation: our q
 - **Customer text is data:** the answer is reduced to plain text and sent in one delimited `<client_answer>` JSON block, with the same instructions as the draft.
 - **Budget:** each call is reserved at its worst case in the same ledger as drafts (rows of kind `suggest` / `parse`), so the monthly limit and its alert cover both. A per-service cap (`STARTER_AI_HELPER_MAX_CALLS` and `STARTER_AI_HELPER_MAX_USD`, all time; no defaults, so helpers stay off until set) answers `outcome: "service_cap"`. Helper calls never use up the service's one draft. A refused request (HTTP error) costs nothing; a timeout (`STARTER_AI_HELPER_TIMEOUT_MS`) counts at its worst case.
 - **Switches:** `STARTER_AI_HELPERS=off` stops only the helpers; `STARTER_AI_DRAFTS=off` stops drafts and helpers. Off answers `outcome: "off"`.
-- **Logs** (`starter_helper` lines): service id, action, provider, model, tokens, cost and outcome; never the answer or the result.
+- **Logs** (`starter_helper` lines): service id, action, provider, model, tokens, cost, outcome and, for a change by message, which places were rejected and why (`texts.en.hero.lead: number`); never the answer or the result.
 
 ### Website form drafts
 

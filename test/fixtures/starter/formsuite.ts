@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { DeployCore } from '../../../src/deploy/core.js';
 import { MemorySiteFs } from '../../../src/deploy/sitefs.js';
 import { MemoryBlobStore, MemoryDraftStore, MemoryReleaseStore } from '../../../src/deploy/stores.js';
@@ -264,6 +264,37 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(other.reply).toMatch(/hasta 8.*formulario/);
     const eight = await w.revise(c, { items_changed: true, items: items.slice(1) }, 'ocho mesas');
     expect(eight).toMatchObject({ outcome: 'confirm' });
+  });
+
+  it('more items than a site takes: the texts and the description written for them wait too', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    const items = Array.from({ length: 9 }, () => ({ name: 'Mesa', text: '', price: '' }));
+    const texts = [{ lang: 'es', slot: 'hero__lead', text: 'Vendemos nueve mesas.', follows_fact: true }, { lang: 'es', slot: 'about__title', text: 'Nuestras nueve mesas', follows_fact: false }];
+    const n = await w.revise(d, { items_changed: true, items, texts, facts: [{ path: 'business.description', value: 'Vendemos nueve mesas.' }] }, 'vendemos nueve mesas');
+    expect(n).toMatchObject({ outcome: 'nothing', changes_left: 3 });
+    expect(n.reply).toMatch(/hasta 8.*dejo los textos como están/);
+    const q = await w.revise(d, { items_changed: true, items, texts, facts: [{ path: 'contact.phone', value: '+50622223333' }] }, 'nueve mesas y el teléfono 2222 3333');
+    expect(q).toMatchObject({ outcome: 'confirm', proposed: [{ path: 'contact.phone' }] });
+    expect(q.reply).toContain('dejo los textos como están');
+  });
+
+  it('a text that could not be used: the reply names it, and its language when the other one worked', async () => {
+    const w = await world();
+    const d = await w.prepare(1);
+    expect((d.facts as Facts).languages).toHaveLength(2);
+    const t = (lang: string, text: string) => ({ lang, slot: 'hero__lead', text, follows_fact: false });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const c = await w.revise(d, { texts: [t('es', 'Muebles para su casa.'), t('en', 'Furniture since 1987.')] }, 'más corto');
+    const lines = log.mock.calls.map(([l]) => String(l)).join('\n');
+    log.mockRestore();
+    expect(lines).toContain('"rejected":["texts.en.hero.lead: number"]');
+    expect(lines).not.toContain('1987');
+    expect(c).toMatchObject({ outcome: 'changed', changed: ['el texto de la portada'] });
+    expect(c.reply).toContain('Una parte no la pude aplicar: el texto de la portada en inglés. Escríbala de otra forma');
+    const n = await w.revise(c, { texts: [t('es', 'Muebles desde 1987.'), t('en', 'Furniture since 1987.')] }, 'más corto');
+    expect(n).toMatchObject({ outcome: 'nothing' });
+    expect(n.reply).toContain('Una parte no la pude aplicar: el texto de la portada. Escríbala');
   });
 
   it('no changes left, a new phone, a color and too many items: the question says both things that were not done', async () => {
@@ -627,7 +658,9 @@ export function formSuite(stores: () => Promise<Stores>): void {
     const slots = (t: string) => w.r.loadTemplate(t).manifest.slots.map((s) => s.id);
     const photo = ids('restaurante').filter((x) => !ids('servicios').includes(x)).at(-1)!;
     const gone = slots('servicios').find((x) => x.startsWith('services.') && !slots('restaurante').includes(x))!;
-    expect(await w.revise(d, { photo })).toMatchObject({ outcome: 'nothing' }); // this template does not offer it
+    const no = await w.revise(d, { photo });
+    expect(no).toMatchObject({ outcome: 'nothing' }); // this template does not offer it
+    expect(no.reply).toContain('Una parte no la pude aplicar: la foto de portada.');
     const c = await w.revise(d, { template: 'restaurante', photo, texts: [{ lang: 'es', slot: gone.replace('.', '__'), text: 'Con gusto', follows_fact: false }] }, 'hágalo como un restaurante');
     expect(c.facts).toMatchObject({ template: 'restaurante', photo });
     expect(c.changed).toEqual(['el diseño', 'la foto de portada']);

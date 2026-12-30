@@ -192,7 +192,9 @@ function speaksOfList(facts: Facts, shown: string[], names: string[], count: num
   return (t, langs) => {
     const counts = new Set([String(count), ...langs.map((l) => COUNTS[l][count - 2] ?? '')]);
     const w = all(t);
-    return words(t).some((x) => only.has(x)) || w.some((x, i) => counts.has(x) && !/^(las?|at|from|to|until)$/.test(w[i - 1] ?? '') && /^\p{L}{4,}$/u.test(w[i + 1] ?? ''));
+    // "a las nueve", "at nine", "from nine every day" are hours; "las nueve opciones", "from nine products" are not.
+    const hour = (i: number) => /^(at|until)$/.test(w[i - 1] ?? '') || (/^(from|to)$/.test(w[i - 1] ?? '') && !/s$/.test(w[i + 1] ?? '')) || (w[i - 1] === 'las' && /^(a|de|desde|hasta|entre)$/.test(w[i - 2] ?? ''));
+    return words(t).some((x) => only.has(x)) || w.some((x, i) => counts.has(x) && !hour(i) && /^\p{L}{4,}$/u.test(w[i + 1] ?? ''));
   };
 }
 

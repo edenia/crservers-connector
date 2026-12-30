@@ -303,10 +303,10 @@ export function formSuite(stores: () => Promise<Stores>): void {
     const en = ['Package', 'Class', 'Bread', 'Wardrobe', 'Bed', 'Crib', 'Bench', 'Rack', 'Desk'];
     const list = { items_changed: true, items: es.map((name) => ({ name, text: '', price: '' })), items_second: en.map((name) => ({ name, text: '' })) };
     const t = (slot: string, a: string, b: string) => [{ lang: 'es', slot, text: a, follows_fact: false }, { lang: 'en', slot, text: b, follows_fact: false }];
-    for (const [a, b] of [['Conozca nuestros paquetes.', 'See what we make.'], ['Conozca lo que hacemos.', 'See our cribs.'], ['Tenemos panes.', 'Come and see.'], ['Nuestros nueve productos.', 'See what we make.']] as const) {
+    for (const [a, b] of [['Conozca nuestros paquetes.', 'See what we make.'], ['Conozca lo que hacemos.', 'See our cribs.'], ['Tenemos panes.', 'Come and see.'], ['Nuestros nueve productos.', 'See what we make.'], ['Conozca las nueve opciones de la casa.', 'See what we make.'], ['Conozca lo que hacemos.', 'Choose from nine products.']] as const) {
       expect(await w.revise(d, { ...list, texts: t('hero__lead', a, b) }, 'nueve productos'), a).toMatchObject({ outcome: 'nothing' });
     }
-    const c = await w.revise(d, { ...list, texts: t('hero__lead', 'Le esperamos a las 9 con gusto.', 'Come at 9 and see.') }, 'nueve productos, abrimos a las 9');
+    const c = await w.revise(d, { ...list, texts: t('hero__lead', 'Le esperamos a las nueve todos los días.', 'Open from nine every day.') }, 'nueve productos, abrimos a las 9');
     expect(c).toMatchObject({ outcome: 'changed', changed: ['el texto de la portada'] });
     const eleven = { items_changed: true, items: [...list.items, { name: 'Mecedora', text: '', price: '' }, { name: 'Baúl', text: '', price: '' }] };
     expect(await w.revise(c, { ...eleven, texts: t('hero__lead', 'Le va a gustar.', 'Once here, you stay.') }, 'once productos')).toMatchObject({ outcome: 'changed' });

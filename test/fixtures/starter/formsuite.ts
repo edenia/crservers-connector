@@ -266,17 +266,53 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(eight).toMatchObject({ outcome: 'confirm' });
   });
 
-  it('more items than a site takes: the texts and the description written for them wait too', async () => {
+  it('a list the site cannot take: texts and a description that speak of it are left out, the rest goes on', async () => {
+    const w = await world({ changes: 6 });
+    const own = { ...facts, languages: ['es'], items: undefined } as unknown as Facts;
+    const d = await w.prepare(1, { facts: own });
+    const items = ['Mesa', 'Silla', 'Biblioteca', 'Escritorio', 'Cama', 'Ropero', 'Banca', 'Perchero', 'Cuna'].map((name) => ({ name, text: '', price: '' }));
+    const t = (slot: string, text: string, follows_fact = false) => ({ lang: 'es', slot, text, follows_fact });
+    const list = { items_changed: true, items };
+    const phone = { path: 'contact.phone', value: '+50622224444' };
+    const n = await w.revise(d, { ...list, texts: [t('hero__lead', 'Conozca nuestros nueve productos.', true), t('about__title', 'Roperos y percheros')], facts: [{ path: 'business.description', value: 'Vendemos roperos y cunas.' }] }, 'vendemos nueve productos');
+    expect(n).toMatchObject({ outcome: 'nothing', changes_left: 6 });
+    expect(n.reply).toMatch(/hasta 8.*Si también pidió cambios en los textos/);
+    // Texts that don't speak of the list, a new design and a new description are not lost.
+    const q = await w.revise(d, { ...list, template: 'tienda', texts: [t('hero__title', 'Hecho con cariño')], facts: [{ path: 'business.description', value: 'Trabajamos por encargo.' }] }, 'nueve productos, otro diseño, título: Hecho con cariño. Trabajamos por encargo.');
+    expect(q).toMatchObject({ outcome: 'confirm', proposed: [{ path: 'business.description' }] });
+    expect(q.reply).toContain('hasta 8');
+    expect(q.reply).not.toContain('Si también pidió');
+    const c = await w.accept(q, ['business.description']);
+    expect(c.changed).toEqual(expect.arrayContaining(['el diseño', 'la descripción', 'el título de la portada']));
+    expect(await w.page(c)).toContain('Hecho con cariño');
+    // The owner's own sentence follows the new phone instead of going back to plain wording.
+    const own1 = await w.revise(c, { texts: [t('contact__lead', 'Con gusto le atendemos en el 2222-3333.')] }, 'ponga: Con gusto le atendemos en el 2222-3333.');
+    const f = await w.accept(await w.revise(own1, { facts: [{ path: 'contact.phone', value: '+50622223333' }] }, 'teléfono 2222 3333'), ['contact.phone']);
+    const p = await w.revise(f, { ...list, facts: [phone], texts: [t('contact__lead', 'Con gusto le atendemos en el 2222-4444.', true)] }, 'nueve productos y teléfono 2222 4444');
+    expect(p.proposed).toEqual([expect.objectContaining({ path: 'contact.phone' }), expect.objectContaining({ path: 'texts.es.contact.lead', to: 'Con gusto le atendemos en el 2222-4444.' })]);
+    // The same for a list that is refused for another reason.
+    const long = await w.revise(f, { items_changed: true, items: [{ name: 'x'.repeat(400), text: '', price: '' }, items[0]], texts: [t('hero__lead', 'Vendemos dos cosas.', true)] }, 'vendemos dos cosas');
+    expect(long).toMatchObject({ outcome: 'nothing' });
+    expect(long.reply).toMatch(/la lista de productos o servicios/);
+  });
+
+  it('a list the site cannot take with no changes left: does not ask for the texts again', async () => {
+    const w = await world({ changes: 1 });
+    const c = await w.revise(await w.prepare(1), { color: '#1f3f6b' });
+    const items = Array.from({ length: 9 }, () => ({ name: 'Ropero', text: '', price: '' }));
+    const n = await w.revise(c, { items_changed: true, items, texts: [{ lang: 'es', slot: 'hero__lead', text: 'Nueve roperos.', follows_fact: false }] }, 'nueve roperos');
+    expect(n).toMatchObject({ outcome: 'nothing', changes_left: 0 });
+    expect(n.reply).toContain('Ya usó los cambios incluidos');
+    expect(n.reply).not.toContain('Si también pidió');
+  });
+
+  it('names what was left out: several parts, part of a group, and next to what the model says itself', async () => {
     const w = await world();
     const d = await w.prepare(1);
-    const items = Array.from({ length: 9 }, () => ({ name: 'Mesa', text: '', price: '' }));
-    const texts = [{ lang: 'es', slot: 'hero__lead', text: 'Vendemos nueve mesas.', follows_fact: true }, { lang: 'es', slot: 'about__title', text: 'Nuestras nueve mesas', follows_fact: false }];
-    const n = await w.revise(d, { items_changed: true, items, texts, facts: [{ path: 'business.description', value: 'Vendemos nueve mesas.' }] }, 'vendemos nueve mesas');
-    expect(n).toMatchObject({ outcome: 'nothing', changes_left: 3 });
-    expect(n.reply).toMatch(/hasta 8.*dejo los textos como están/);
-    const q = await w.revise(d, { items_changed: true, items, texts, facts: [{ path: 'contact.phone', value: '+50622223333' }] }, 'nueve mesas y el teléfono 2222 3333');
-    expect(q).toMatchObject({ outcome: 'confirm', proposed: [{ path: 'contact.phone' }] });
-    expect(q.reply).toContain('dejo los textos como están');
+    const t = (lang: string, slot: string, text: string) => ({ lang, slot, text, follows_fact: false });
+    const c = await w.revise(d, { color: '#1f3f6b', facts: [{ path: 'contact.phone', value: '+50688880000' }], not_done: 'No puedo agregar videos.', texts: [t('es', 'meta__title', 'Muebles a la medida'), t('es', 'meta__description', 'Muebles desde 1987.')] }, 'azul, un video, otro teléfono');
+    expect(c.changed).toContain('el título y el resumen para Google');
+    expect(c.reply).toContain('No puedo agregar videos. Estas partes no las pude aplicar: el teléfono y parte del título y el resumen para Google en español. Escríbalas');
   });
 
   it('a text that could not be used: the reply names it, and its language when the other one worked', async () => {
@@ -648,7 +684,7 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(await w.page(c)).not.toContain('Escazú');
     expect(await w.page(c)).toContain('Llame al 2222-3333.');
     expect(c.changed).not.toContain('los textos sobre el negocio');
-    expect(c.reply).toContain('Una parte no la pude aplicar');
+    expect(c.reply).toContain('Como no confirmó todos los datos, no cambié los textos sobre el negocio en español.');
   });
 
   it('another template: takes a cover only that one has, and does not claim texts it has no place for', async () => {
@@ -660,11 +696,11 @@ export function formSuite(stores: () => Promise<Stores>): void {
     const gone = slots('servicios').find((x) => x.startsWith('services.') && !slots('restaurante').includes(x))!;
     const no = await w.revise(d, { photo });
     expect(no).toMatchObject({ outcome: 'nothing' }); // this template does not offer it
-    expect(no.reply).toContain('Una parte no la pude aplicar: la foto de portada.');
+    expect(no.reply).toBe('Este diseño no tiene esa foto.');
     const c = await w.revise(d, { template: 'restaurante', photo, texts: [{ lang: 'es', slot: gone.replace('.', '__'), text: 'Con gusto', follows_fact: false }] }, 'hágalo como un restaurante');
     expect(c.facts).toMatchObject({ template: 'restaurante', photo });
     expect(c.changed).toEqual(['el diseño', 'la foto de portada']);
-    expect(c.reply).toContain('Una parte no la pude aplicar');
+    expect(c.reply).toContain('El diseño nuevo no tiene un lugar para los textos de servicios.');
   });
 
   it('an unchanged list is not asked about', async () => {

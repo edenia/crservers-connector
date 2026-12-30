@@ -5,7 +5,7 @@ import { chooseTemplate } from './choose.js';
 import type { BudgetAlert, Drafter, FormCall } from './draft.js';
 import { cappedCall, type HelperSettings } from './helpers.js';
 import type { DraftProvider } from './providers.js';
-import { acceptedParts, applyChanges, buildRevise, partlyReply, phrases, readRevise, REPLY, revisedReply, staleTexts, type Applied, type Revision } from './revise.js';
+import { acceptedParts, applyChanges, buildRevise, missedReply, phrases, readRevise, REPLY, revisedReply, staleTexts, type Applied, type Missed, type Revision } from './revise.js';
 import { bookkeepingFailed, hasText, onlyLanguages, sameFiles, StarterError, type ServiceLock, type StarterSiteService, type StarterStore } from './site.js';
 import type { Facts, GivenSlots, Lang, Renderer } from './templates.js';
 import { newId, type Call, type Changes, type FormDraft, type FormRow, type FormStore } from './wizardstore.js';
@@ -155,8 +155,8 @@ export class StarterForm {
           const p = cur.proposal;
           if (!p || p.id !== i.proposalId) throw new StarterError('draft_changed', 'That question is no longer open');
           const accepted = acceptedParts(this.d.renderer, cur.facts, cur.given, p.proposed, i.accept);
-          const dropped = p.proposed.filter((x) => i.accept.includes(x.path) && !accepted.includes(x)).map((x) => x.path);
-          return this.change(site, cur, p.waiting, accepted, lang, startedAt, dropped.length ? partlyReply(lang, dropped, cur.facts.languages) : '');
+          const dropped = p.proposed.filter((x) => i.accept.includes(x.path) && !accepted.includes(x)).map((x) => ({ path: x.path, why: 'declined' }));
+          return this.change(site, cur, p.waiting, accepted, lang, startedAt, missedReply(lang, dropped, cur.facts.languages, accepted.map((x) => x.path)));
         }
         const req = buildRevise(this.d.renderer, cur.facts, cur.given, i.message, lang);
         const out = await cappedCall(this.ai(this.d.ai.timeoutMs), { serviceId: site.serviceId, kind: 'revise', round: cur.revision + 1 }, req);
@@ -172,15 +172,18 @@ export class StarterForm {
         }
         out.done(r.rejected.length && !r.proposed.length && !phrases(r.changes, [], lang).length ? 'rejected' : 'ai', r.rejected.map((x) => `${x.path}: ${x.why}`));
         const counts = phrases(r.changes, [], lang).length > 0;
+        const noneLeft = left <= 0 && (counts || r.textsWait);
         if (counts && left <= 0) {
           if (!r.proposed.length) throw new StarterError('changes_used', 'The changes included with this draft are used up; details can still be corrected');
           r.changes = { texts: [], ...(r.changes.itemsSecond ? { itemsSecond: r.changes.itemsSecond } : {}) };
-          r.notDone = REPLY[lang].noneLeft;
         }
-        const missed = r.notDone || (r.rejected.length ? partlyReply(lang, r.rejected.map((x) => x.path), cur.facts.languages) : '');
-        // With a new design the texts are written anew, so nothing is said about them staying.
-        const limit = r.tooManyItems ? [REPLY[lang].tooManyItems, r.tooManyItems.texts && !r.changes.template ? REPLY[lang].textsWait : ''] : [];
-        const note = [...limit, missed].filter(Boolean).join(' ');
+        // The model may have said itself that there is no such photo.
+        const missed = r.rejected.filter((x) => x.path !== 'photo' || !r.notDone);
+        const done = [...r.changes.texts.map((t) => `texts.${t.lang}.${t.slot}`), ...r.proposed.map((x) => x.path)];
+        const note = [
+          r.tooManyItems ? REPLY[lang].tooManyItems : '',
+          ...(noneLeft ? [REPLY[lang].noneLeft] : [r.textsWait ? REPLY[lang].textsWait : '', r.notDone, missedReply(lang, missed, cur.facts.languages, done)]),
+        ].filter(Boolean).join(' ');
         if (r.proposed.length) {
           const proposal = { id: newId(), proposed: r.proposed, waiting: r.changes };
           const until = await this.d.store.ask(site.id, cur.draftId, cur.revision, proposal);
@@ -200,8 +203,9 @@ export class StarterForm {
       const slots = new Set(this.d.renderer.loadTemplate(changes.template).manifest.slots.map((s) => s.id));
       const texts = changes.texts.filter((t) => slots.has(t.slot));
       const kept = accepted.filter((a) => !a.path.startsWith('texts.') || slots.has(a.path.split('.').slice(2).join('.')));
-      const gone = [...changes.texts.filter((t) => !texts.includes(t)).map((t) => `texts.${t.lang}.${t.slot}`), ...accepted.filter((a) => !kept.includes(a)).map((a) => a.path)];
-      if (gone.length) note ||= partlyReply(lang, gone, cur.facts.languages);
+      // The plain wording that comes with a new fact was not asked for: nothing is said about it.
+      const gone: Missed[] = [...changes.texts.filter((t) => !texts.includes(t)).map((t) => `texts.${t.lang}.${t.slot}`), ...accepted.filter((a) => !kept.includes(a) && !a.plain).map((a) => a.path)].map((path) => ({ path, why: 'no place' }));
+      note = [note, missedReply(lang, gone, cur.facts.languages)].filter(Boolean).join(' ');
       changes = { ...changes, texts };
       accepted = kept;
     }

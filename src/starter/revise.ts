@@ -28,11 +28,14 @@ export const REPLY = {
     nothing: 'No hice ningún cambio. Puedo cambiar los textos, el tipo de diseño, la foto de portada, el color y los datos de su negocio. Escríbame qué quiere cambiar.',
     unavailable: 'En este momento no puedo hacer cambios. Su borrador sigue igual y puede publicarlo.',
     kept: 'Dejé todo como estaba.',
-    partly: 'Una parte no la pude aplicar',
-    again: 'Escríbala de otra forma, con los datos completos.',
+    partly: (x: string) => `Una parte no la pude aplicar: ${x}. Escríbala de otra forma, con los datos completos.`,
+    parts: (x: string) => `Estas partes no las pude aplicar: ${x}. Escríbalas de otra forma, con los datos completos.`,
+    noPhoto: 'Este diseño no tiene esa foto.',
+    noPlace: (x: string) => `El diseño nuevo no tiene un lugar para ${x}.`,
+    declined: (x: string) => `Como no confirmó todos los datos, no cambié ${x}.`,
     noneLeft: 'Ya usó los cambios incluidos, así que solo puedo corregir datos; lo demás de su mensaje no lo cambié.',
     tooManyItems: `La página muestra hasta ${MAX_ITEMS} productos o servicios. Escríbame cuáles quiere que aparezcan.`,
-    textsWait: 'Mientras tanto, dejo los textos como están.',
+    textsWait: 'Si también pidió cambios en los textos o la descripción, escríbamelos de nuevo junto con la lista.',
     leftover: 'Algunos textos no se pudieron escribir de nuevo y todavía pueden hablar de lo anterior. Revíselos, por favor.',
     rewritten: 'El nuevo diseño tiene lugares con textos nuevos. Revíselos, por favor.',
     done: 'Listo. Cambié',
@@ -42,11 +45,14 @@ export const REPLY = {
     nothing: 'I made no changes. I can change the texts, the type of design, the cover photo, the color and your business details. Tell me what you want to change.',
     unavailable: 'I can\'t make changes right now. Your draft is still the same and you can publish it.',
     kept: 'I left everything as it was.',
-    partly: 'I could not apply one part',
-    again: 'Please write it another way, with the full details.',
+    partly: (x: string) => `I could not apply one part: ${x}. Please write it another way, with the full details.`,
+    parts: (x: string) => `I could not apply these parts: ${x}. Please write them another way, with the full details.`,
+    noPhoto: 'This design does not have that photo.',
+    noPlace: (x: string) => `The new design has no place for ${x}.`,
+    declined: (x: string) => `You did not confirm all the details, so I did not change ${x}.`,
     noneLeft: 'You have used the included changes, so I can only correct details; I did not change the rest of your message.',
     tooManyItems: `The page shows up to ${MAX_ITEMS} products or services. Tell me which ones you want on it.`,
-    textsWait: 'Until then I leave the texts as they are.',
+    textsWait: 'If you also asked for changes to the texts or the description, please send them again with the list.',
     leftover: 'Some texts could not be written again and may still be about what you did before. Please check them.',
     rewritten: 'The new design has places with new texts. Please check them.',
     done: 'Done. I changed',
@@ -135,6 +141,12 @@ export function buildRevise(r: Renderer, facts: Facts, given: GivenSlots, messag
   return plainRequest(lang, system, `${options}\n\n${block('site', site)}\n\n${block('owner_message', message)}\n\nReturn the changes as the JSON schema.`, schema);
 }
 
+/** A part that was not applied: a fact's path, `photo` or `texts.<lang>.<slot>`, and why. Never its value. */
+export interface Missed {
+  path: string;
+  why: string;
+}
+
 export interface Revision {
   changes: Changes;
   /** `plain`: `to` is the plain wording the page would show now. Accepted, the text is no longer a written one. */
@@ -142,9 +154,11 @@ export interface Revision {
   /** What the model says it couldn't do (plain text). */
   notDone: string;
   /** Values dropped by the checks: what they were for (a fact's path or `texts.<lang>.<slot>`) and why. Never the value. */
-  rejected: { path: string; why: string }[];
-  /** The message lists more items than a site takes. `texts`: texts or a description came with them and were left out too. */
-  tooManyItems?: { texts: boolean };
+  rejected: Missed[];
+  /** The message lists more items than a site takes. */
+  tooManyItems?: true;
+  /** The list couldn't be used, and texts or a description that speak of it were left out too. */
+  textsWait?: true;
 }
 
 const digits = (s: string) => s.replace(/\D/g, '');
@@ -157,6 +171,18 @@ const tokens = (s: string) => (s.normalize('NFD').replace(/\p{M}/gu, '').toLower
 /** Words that say nothing about a fact, long enough to pass `tokens`. */
 const COMMON = new Set('para como desde hasta entre sobre cada todo toda todos todas nuestro nuestra nuestros nuestras with from your this that have more every'.split(' '));
 const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []) as Record<string, unknown>[];
+
+const COUNTS = ['dos two', 'tres three', 'cuatro four', 'cinco five', 'seis six', 'siete seven', 'ocho eight', 'nueve nine', 'diez ten', 'once eleven', 'doce twelve', 'trece thirteen', 'catorce fourteen', 'quince fifteen', 'dieciseis sixteen', 'diecisiete seventeen', 'dieciocho eighteen', 'diecinueve nineteen', 'veinte twenty'];
+
+/** Whether a text speaks of a list: a word from its names that the site doesn't say yet, or how many there are. */
+function speaksOfList(facts: Facts, shown: string[], list: { name: string }[]): (text: string) => boolean {
+  const words = (x: string) => tokens(x).map((w) => w.replace(/e?s$/, ''));
+  const already = new Set(words([...factStrings(facts), ...shown].join(' ')));
+  const only = new Set(tokens(list.map((x) => x.name).join(' ')).filter((w) => !COMMON.has(w)).map((w) => w.replace(/e?s$/, '')).filter((w) => !already.has(w)));
+  const count = new Set([String(list.length), ...(COUNTS[list.length - 2]?.split(' ') ?? [])]);
+  const all = (x: string) => x.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return (t) => words(t).some((w) => only.has(w)) || all(t).some((w) => count.has(w));
+}
 
 /** Whether a text says one of these proposed values, and not only what the site already says. */
 function saysValue(facts: Facts, shown: string[], proposed: { path: string; to: unknown }[]): (text: string) => boolean {
@@ -211,20 +237,34 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
       drop(path, 'invalid');
     }
   };
-  // Texts and a description written for a list the site can't take would say more than the list shows: they wait for it.
-  const listed = j.items_changed === true ? rows(j.items) : [];
-  const waits = listed.length > MAX_ITEMS;
+  const items = j.items_changed === true ? rows(j.items).map((x) => ({ name: stripMarkup(x.name), ...(stripMarkup(x.text) ? { text: stripMarkup(x.text) } : {}), ...(stripMarkup(x.price) ? { price: stripMarkup(x.price) } : {}) })) : [];
+  const shown = Object.values(texts).flatMap((t) => Object.values(t!));
+  // A list the site can't take: texts and a description that speak of it would say more than the page shows, so they are
+  // left out too. The rest of the message goes on.
+  const usable = () => {
+    try {
+      applyChanges(r, facts, given, { texts: [] }, [{ path: 'items', to: listOf(items) }]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const ofList = items.length && (items.length > MAX_ITEMS || !usable()) ? speaksOfList(facts, shown, items) : () => false;
+  const waits = (text: string) => {
+    const yes = ofList(text);
+    if (yes) out.textsWait = true;
+    return yes;
+  };
 
   for (const f of rows(j.facts)) {
     const path = FACT_PATHS.find((p) => p === f.path);
     if (!path || out.proposed.some((p) => p.path === path)) continue;
     const raw = typeof f.value === 'string' ? f.value.trim() : '';
-    if (waits && path === 'business.description') continue;
     const v = path.startsWith('contact.') ? raw.replace(/\s/g, '') : stripMarkup(raw);
     // A wrong digit is easy to miss when confirming, so numbers and addresses must be the ones in the message.
     const known = !v || (path === 'contact.email' ? said.includes(v.toLowerCase()) : path.startsWith('contact.') ? digits(v).length >= 8 && digits(message).includes(digits(v).slice(-8)) : true);
     if (!known || (!v && path === 'business.name')) drop(path, 'unknown');
-    else propose(path, v || null);
+    else if (path !== 'business.description' || !waits(v)) propose(path, v || null);
   }
   if (j.hours_changed === true) propose('hours', listOf(rows(j.hours).map((h) => ({ days: h.days, open: h.open, close: h.close }))));
   if (j.social_changed === true) {
@@ -235,15 +275,13 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
     else drop('social', 'unknown');
   }
   if (j.items_changed === true) {
-    const items = listed.map((x) => ({ name: stripMarkup(x.name), ...(stripMarkup(x.text) ? { text: stripMarkup(x.text) } : {}), ...(stripMarkup(x.price) ? { price: stripMarkup(x.price) } : {}) }));
-    if (waits) out.tooManyItems = { texts: rows(j.texts).length > 0 || rows(j.facts).some((f) => f.path === 'business.description') };
+    if (items.length > MAX_ITEMS) out.tooManyItems = true;
     else propose('items', listOf(items));
     const second = rows(j.items_second).map((x) => ({ name: stripMarkup(x.name), text: stripMarkup(x.text) }));
     if (second.length === items.length && second.length && out.proposed.some((p) => p.path === 'items')) out.changes.itemsSecond = second;
   }
 
   // Texts may use the facts, what the page already says, and the owner's own words in this message.
-  const shown = Object.values(texts).flatMap((t) => Object.values(t!));
   // With a new fact proposed they are written for the new facts: a number from the page may be the old phone or price.
   const factProposals = out.proposed.slice();
   const next = factProposals.length ? applyChanges(r, facts, given, { texts: [] }, factProposals) : null;
@@ -261,13 +299,13 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
   const allowed = next && keepsFacts(r, tpl, facts, next.facts);
   const byKey = new Map(slots.map((s) => [slotKey(s.id), s]));
   const seen = new Set<string>();
-  for (const t of waits ? [] : rows(j.texts)) {
+  for (const t of rows(j.texts)) {
     const spec = byKey.get(str(t.slot));
     const l = facts.languages.find((x) => x === t.lang);
     if (!spec || !l || seen.has(`${l}.${spec.id}`)) continue;
     const text = stripMarkup(t.text);
     const from = texts[l]![spec.id]!;
-    if (text === from) continue;
+    if (text === from || waits(text)) continue;
     seen.add(`${l}.${spec.id}`);
     const wrong = spec.id === 'meta.title' && [...text].length > spec.max ? 'long' : checkText(text, idx, l, { heading: spec.type === 'heading' });
     if (wrong) drop(`texts.${l}.${spec.id}`, wrong);
@@ -386,20 +424,33 @@ export function phrases(c: Changes, accepted: string[], lang: Lang): string[] {
 
 const joined = (list: string[], lang: Lang) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} ${lang === 'es' ? 'y' : 'and'} ${list.at(-1)}` : (list[0] ?? ''));
 
-/** Says which parts could not be applied. With two languages, also in which one, when it was only one of them. */
-export function partlyReply(lang: Lang, paths: string[], languages: Lang[]): string {
+/**
+ * Says which parts were not applied, and why. With two languages, also in which one, when it was only one of them.
+ * `done`: the paths that were (or will be) applied, so a name that covers several places is not said to be both.
+ */
+export function missedReply(lang: Lang, missed: Missed[], languages: Lang[], done: string[] = []): string {
+  const say = REPLY[lang];
   const inLang = { es: { es: 'en español', en: 'en inglés' }, en: { es: 'in Spanish', en: 'in English' } }[lang];
-  const parts = new Map<string, Set<Lang>>();
-  for (const path of paths) {
-    const l = path.startsWith('texts.') ? (path.split('.')[1] as Lang) : null;
-    for (const name of phrases({ texts: [] }, [path], lang)) {
-      const langs = parts.get(name) ?? new Set<Lang>();
-      for (const x of l ? [l] : languages) langs.add(x);
-      parts.set(name, langs);
-    }
-  }
-  const names = [...parts].map(([name, langs]) => (languages.length > 1 && langs.size === 1 ? `${name} ${inLang[[...langs][0]!]}` : name));
-  return `${REPLY[lang].partly}${names.length ? `: ${joined(names, lang)}` : ''}. ${REPLY[lang].again}`;
+  const langsOf = (path: string) => (path.startsWith('texts.') ? [path.split('.')[1] as Lang] : languages);
+  const named = (path: string) => phrases({ texts: [] }, [path], lang);
+  const applied = new Set(done.flatMap((p) => named(p).flatMap((n) => langsOf(p).map((l) => `${n} ${l}`))));
+  const list = (some: Missed[], withLang: boolean) => {
+    const parts = new Map<string, Set<Lang>>();
+    for (const { path } of some) for (const n of named(path)) parts.set(n, new Set([...(parts.get(n) ?? []), ...langsOf(path)]));
+    return [...parts].map(([n, langs]) => {
+      const name = [...langs].some((l) => applied.has(`${n} ${l}`)) ? (lang === 'es' ? `parte de ${n}`.replace(/^parte de el /, 'parte del ') : `part of ${n}`) : n;
+      return withLang && languages.length > 1 && langs.size === 1 ? `${name} ${inLang[[...langs][0]!]}` : name;
+    });
+  };
+  const noPlace = list(missed.filter((m) => m.why === 'no place'), false);
+  const declined = list(missed.filter((m) => m.why === 'declined'), true);
+  const others = list(missed.filter((m) => m.path !== 'photo' && m.why !== 'no place' && m.why !== 'declined'), true);
+  return [
+    missed.some((m) => m.path === 'photo') ? say.noPhoto : '',
+    noPlace.length ? say.noPlace(joined(noPlace, lang)) : '',
+    declined.length ? say.declined(joined(declined, lang)) : '',
+    others.length ? (others.length > 1 ? say.parts : say.partly)(joined(others, lang)) : '',
+  ].filter(Boolean).join(' ');
 }
 
 export function revisedReply(lang: Lang, changed: string[], notes: string[]): string {

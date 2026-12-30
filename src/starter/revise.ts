@@ -28,14 +28,14 @@ export const REPLY = {
     nothing: 'No hice ningún cambio. Puedo cambiar los textos, el tipo de diseño, la foto de portada, el color y los datos de su negocio. Escríbame qué quiere cambiar.',
     unavailable: 'En este momento no puedo hacer cambios. Su borrador sigue igual y puede publicarlo.',
     kept: 'Dejé todo como estaba.',
-    partly: (x: string) => `Una parte no la pude aplicar: ${x}. Escríbala de otra forma, con los datos completos.`,
-    parts: (x: string) => `Estas partes no las pude aplicar: ${x}. Escríbalas de otra forma, con los datos completos.`,
+    partly: (x: string) => `No pude aplicar esto: ${x}. Escríbamelo de otra forma, con los datos completos.`,
     noPhoto: 'Este diseño no tiene esa foto.',
     noPlace: (x: string) => `El diseño nuevo no tiene un lugar para ${x}.`,
     declined: (x: string) => `Como no confirmó todos los datos, no cambié ${x}.`,
     noneLeft: 'Ya usó los cambios incluidos, así que solo puedo corregir datos; lo demás de su mensaje no lo cambié.',
     tooManyItems: `La página muestra hasta ${MAX_ITEMS} productos o servicios. Escríbame cuáles quiere que aparezcan.`,
     textsWait: 'Si también pidió cambios en los textos o la descripción, escríbamelos de nuevo junto con la lista.',
+    descriptionWaits: 'Si también pidió cambiar la descripción, escríbamela de nuevo junto con la lista.',
     leftover: 'Algunos textos no se pudieron escribir de nuevo y todavía pueden hablar de lo anterior. Revíselos, por favor.',
     rewritten: 'El nuevo diseño tiene lugares con textos nuevos. Revíselos, por favor.',
     done: 'Listo. Cambié',
@@ -45,14 +45,14 @@ export const REPLY = {
     nothing: 'I made no changes. I can change the texts, the type of design, the cover photo, the color and your business details. Tell me what you want to change.',
     unavailable: 'I can\'t make changes right now. Your draft is still the same and you can publish it.',
     kept: 'I left everything as it was.',
-    partly: (x: string) => `I could not apply one part: ${x}. Please write it another way, with the full details.`,
-    parts: (x: string) => `I could not apply these parts: ${x}. Please write them another way, with the full details.`,
+    partly: (x: string) => `I could not apply this: ${x}. Please write it another way, with the full details.`,
     noPhoto: 'This design does not have that photo.',
     noPlace: (x: string) => `The new design has no place for ${x}.`,
     declined: (x: string) => `You did not confirm all the details, so I did not change ${x}.`,
     noneLeft: 'You have used the included changes, so I can only correct details; I did not change the rest of your message.',
     tooManyItems: `The page shows up to ${MAX_ITEMS} products or services. Tell me which ones you want on it.`,
     textsWait: 'If you also asked for changes to the texts or the description, please send them again with the list.',
+    descriptionWaits: 'If you also asked to change the description, please send it again with the list.',
     leftover: 'Some texts could not be written again and may still be about what you did before. Please check them.',
     rewritten: 'The new design has places with new texts. Please check them.',
     done: 'Done. I changed',
@@ -157,8 +157,8 @@ export interface Revision {
   rejected: Missed[];
   /** The message lists more items than a site takes. */
   tooManyItems?: true;
-  /** The list couldn't be used, and texts or a description that speak of it were left out too. */
-  textsWait?: true;
+  /** The list couldn't be used, and these speak of it, so they were left out too. */
+  waiting?: { texts?: true; description?: true };
 }
 
 const digits = (s: string) => s.replace(/\D/g, '');
@@ -172,16 +172,28 @@ const tokens = (s: string) => (s.normalize('NFD').replace(/\p{M}/gu, '').toLower
 const COMMON = new Set('para como desde hasta entre sobre cada todo toda todos todas nuestro nuestra nuestros nuestras with from your this that have more every'.split(' '));
 const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []) as Record<string, unknown>[];
 
-const COUNTS = ['dos two', 'tres three', 'cuatro four', 'cinco five', 'seis six', 'siete seven', 'ocho eight', 'nueve nine', 'diez ten', 'once eleven', 'doce twelve', 'trece thirteen', 'catorce fourteen', 'quince fifteen', 'dieciseis sixteen', 'diecisiete seventeen', 'dieciocho eighteen', 'diecinueve nineteen', 'veinte twenty'];
+/** How many, in words: from two on. */
+const COUNTS: Record<Lang, string[]> = {
+  es: 'dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciseis diecisiete dieciocho diecinueve veinte'.split(' '),
+  en: 'two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(' '),
+};
+const SMALL = new Set('con sin por los las del una uno and the for our'.split(' '));
 
-/** Whether a text speaks of a list: a word from its names that the site doesn't say yet, or how many there are. */
-function speaksOfList(facts: Facts, shown: string[], list: { name: string }[]): (text: string) => boolean {
-  const words = (x: string) => tokens(x).map((w) => w.replace(/e?s$/, ''));
-  const already = new Set(words([...factStrings(facts), ...shown].join(' ')));
-  const only = new Set(tokens(list.map((x) => x.name).join(' ')).filter((w) => !COMMON.has(w)).map((w) => w.replace(/e?s$/, '')).filter((w) => !already.has(w)));
-  const count = new Set([String(list.length), ...(COUNTS[list.length - 2]?.split(' ') ?? [])]);
+/**
+ * Whether a text speaks of a list: a word from its names that the site doesn't say yet, or how many there are ("nueve
+ * productos", not "a las nueve"). `langs`: the languages the text can be in.
+ */
+function speaksOfList(facts: Facts, shown: string[], names: string[], count: number): (text: string, langs: Lang[]) => boolean {
   const all = (x: string) => x.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return (t) => words(t).some((w) => only.has(w)) || all(t).some((w) => count.has(w));
+  // Singular and plural alike: paquete, paquetes; pan, panes.
+  const words = (x: string) => all(x).filter((w) => w.length > 2 && !SMALL.has(w) && !COMMON.has(w)).map((w) => w.replace(/s$/, '').replace(/e$/, ''));
+  const already = new Set(words([...factStrings(facts), ...shown].join(' ')));
+  const only = new Set(words(names.join(' ')).filter((w) => !already.has(w)));
+  return (t, langs) => {
+    const counts = new Set([String(count), ...langs.map((l) => COUNTS[l][count - 2] ?? '')]);
+    const w = all(t);
+    return words(t).some((x) => only.has(x)) || w.some((x, i) => counts.has(x) && !/^(las?|at|from|to|until)$/.test(w[i - 1] ?? '') && /^\p{L}{4,}$/u.test(w[i + 1] ?? ''));
+  };
 }
 
 /** Whether a text says one of these proposed values, and not only what the site already says. */
@@ -249,12 +261,9 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
       return false;
     }
   };
-  const ofList = items.length && (items.length > MAX_ITEMS || !usable()) ? speaksOfList(facts, shown, items) : () => false;
-  const waits = (text: string) => {
-    const yes = ofList(text);
-    if (yes) out.textsWait = true;
-    return yes;
-  };
+  const waits = items.length && (items.length > MAX_ITEMS || !usable()) ? speaksOfList(facts, shown, [...items, ...rows(j.items_second)].map((x) => str(x.name)), items.length) : () => false;
+  // A text waits in both languages, so the two pages keep saying the same.
+  const waitingSlots = new Set(rows(j.texts).filter((t) => (t.lang === 'es' || t.lang === 'en') && waits(stripMarkup(t.text), [t.lang])).map((t) => str(t.slot)));
 
   for (const f of rows(j.facts)) {
     const path = FACT_PATHS.find((p) => p === f.path);
@@ -264,7 +273,8 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
     // A wrong digit is easy to miss when confirming, so numbers and addresses must be the ones in the message.
     const known = !v || (path === 'contact.email' ? said.includes(v.toLowerCase()) : path.startsWith('contact.') ? digits(v).length >= 8 && digits(message).includes(digits(v).slice(-8)) : true);
     if (!known || (!v && path === 'business.name')) drop(path, 'unknown');
-    else if (path !== 'business.description' || !waits(v)) propose(path, v || null);
+    else if (path === 'business.description' && waits(v, ['es', 'en'])) out.waiting = { ...out.waiting, description: true };
+    else propose(path, v || null);
   }
   if (j.hours_changed === true) propose('hours', listOf(rows(j.hours).map((h) => ({ days: h.days, open: h.open, close: h.close }))));
   if (j.social_changed === true) {
@@ -305,7 +315,11 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
     if (!spec || !l || seen.has(`${l}.${spec.id}`)) continue;
     const text = stripMarkup(t.text);
     const from = texts[l]![spec.id]!;
-    if (text === from || waits(text)) continue;
+    if (text === from) continue;
+    if (waitingSlots.has(str(t.slot))) {
+      out.waiting = { ...out.waiting, texts: true };
+      continue;
+    }
     seen.add(`${l}.${spec.id}`);
     const wrong = spec.id === 'meta.title' && [...text].length > spec.max ? 'long' : checkText(text, idx, l, { heading: spec.type === 'heading' });
     if (wrong) drop(`texts.${l}.${spec.id}`, wrong);
@@ -438,7 +452,7 @@ export function missedReply(lang: Lang, missed: Missed[], languages: Lang[], don
     const parts = new Map<string, Set<Lang>>();
     for (const { path } of some) for (const n of named(path)) parts.set(n, new Set([...(parts.get(n) ?? []), ...langsOf(path)]));
     return [...parts].map(([n, langs]) => {
-      const name = [...langs].some((l) => applied.has(`${n} ${l}`)) ? (lang === 'es' ? `parte de ${n}`.replace(/^parte de el /, 'parte del ') : `part of ${n}`) : n;
+      const name = [...langs].some((l) => applied.has(`${n} ${l}`)) ? (lang === 'es' ? `parte de ${n}`.replace(/\b(de|y) el /g, (_, w: string) => (w === 'y' ? 'y del ' : 'del ')) : `part of ${n}`) : n;
       return withLang && languages.length > 1 && langs.size === 1 ? `${name} ${inLang[[...langs][0]!]}` : name;
     });
   };
@@ -449,7 +463,7 @@ export function missedReply(lang: Lang, missed: Missed[], languages: Lang[], don
     missed.some((m) => m.path === 'photo') ? say.noPhoto : '',
     noPlace.length ? say.noPlace(joined(noPlace, lang)) : '',
     declined.length ? say.declined(joined(declined, lang)) : '',
-    others.length ? (others.length > 1 ? say.parts : say.partly)(joined(others, lang)) : '',
+    others.length ? say.partly(joined(others, lang)) : '',
   ].filter(Boolean).join(' ');
 }
 

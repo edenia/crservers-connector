@@ -296,6 +296,22 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(long.reply).toMatch(/la lista de productos o servicios/);
   });
 
+  it('a list the site cannot take, in two languages: a text waits in both; plurals and hours are told apart', async () => {
+    const w = await world({ changes: 6 });
+    const d = await w.prepare(1, { facts: { ...facts, items: undefined } as unknown as Facts });
+    const es = ['Paquete', 'Clase', 'Pan', 'Ropero', 'Cama', 'Cuna', 'Banca', 'Perchero', 'Escritorio'];
+    const en = ['Package', 'Class', 'Bread', 'Wardrobe', 'Bed', 'Crib', 'Bench', 'Rack', 'Desk'];
+    const list = { items_changed: true, items: es.map((name) => ({ name, text: '', price: '' })), items_second: en.map((name) => ({ name, text: '' })) };
+    const t = (slot: string, a: string, b: string) => [{ lang: 'es', slot, text: a, follows_fact: false }, { lang: 'en', slot, text: b, follows_fact: false }];
+    for (const [a, b] of [['Conozca nuestros paquetes.', 'See what we make.'], ['Conozca lo que hacemos.', 'See our cribs.'], ['Tenemos panes.', 'Come and see.'], ['Nuestros nueve productos.', 'See what we make.']] as const) {
+      expect(await w.revise(d, { ...list, texts: t('hero__lead', a, b) }, 'nueve productos'), a).toMatchObject({ outcome: 'nothing' });
+    }
+    const c = await w.revise(d, { ...list, texts: t('hero__lead', 'Le esperamos a las 9 con gusto.', 'Come at 9 and see.') }, 'nueve productos, abrimos a las 9');
+    expect(c).toMatchObject({ outcome: 'changed', changed: ['el texto de la portada'] });
+    const eleven = { items_changed: true, items: [...list.items, { name: 'Mecedora', text: '', price: '' }, { name: 'Baúl', text: '', price: '' }] };
+    expect(await w.revise(c, { ...eleven, texts: t('hero__lead', 'Le va a gustar.', 'Once here, you stay.') }, 'once productos')).toMatchObject({ outcome: 'changed' });
+  });
+
   it('a list the site cannot take with no changes left: does not ask for the texts again', async () => {
     const w = await world({ changes: 1 });
     const c = await w.revise(await w.prepare(1), { color: '#1f3f6b' });
@@ -304,6 +320,9 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(n).toMatchObject({ outcome: 'nothing', changes_left: 0 });
     expect(n.reply).toContain('Ya usó los cambios incluidos');
     expect(n.reply).not.toContain('Si también pidió');
+    const m = await w.revise(c, { items_changed: true, items, facts: [{ path: 'contact.phone', value: '+50688880000' }, { path: 'business.description', value: 'Vendemos roperos.' }] }, 'nueve roperos y otro teléfono');
+    expect(m.reply).not.toContain('Ya usó los cambios incluidos');
+    expect(m.reply).toMatch(/hasta 8.*No pude aplicar esto: el teléfono.*Si también pidió cambiar la descripción/);
   });
 
   it('names what was left out: several parts, part of a group, and next to what the model says itself', async () => {
@@ -312,7 +331,7 @@ export function formSuite(stores: () => Promise<Stores>): void {
     const t = (lang: string, slot: string, text: string) => ({ lang, slot, text, follows_fact: false });
     const c = await w.revise(d, { color: '#1f3f6b', facts: [{ path: 'contact.phone', value: '+50688880000' }], not_done: 'No puedo agregar videos.', texts: [t('es', 'meta__title', 'Muebles a la medida'), t('es', 'meta__description', 'Muebles desde 1987.')] }, 'azul, un video, otro teléfono');
     expect(c.changed).toContain('el título y el resumen para Google');
-    expect(c.reply).toContain('No puedo agregar videos. Estas partes no las pude aplicar: el teléfono y parte del título y el resumen para Google en español. Escríbalas');
+    expect(c.reply).toContain('No puedo agregar videos. No pude aplicar esto: el teléfono y parte del título y del resumen para Google en español. Escríbamelo');
   });
 
   it('a text that could not be used: the reply names it, and its language when the other one worked', async () => {
@@ -327,10 +346,10 @@ export function formSuite(stores: () => Promise<Stores>): void {
     expect(lines).toContain('"rejected":["texts.en.hero.lead: number"]');
     expect(lines).not.toContain('1987');
     expect(c).toMatchObject({ outcome: 'changed', changed: ['el texto de la portada'] });
-    expect(c.reply).toContain('Una parte no la pude aplicar: el texto de la portada en inglés. Escríbala de otra forma');
+    expect(c.reply).toContain('No pude aplicar esto: el texto de la portada en inglés. Escríbamelo de otra forma');
     const n = await w.revise(c, { texts: [t('es', 'Muebles desde 1987.'), t('en', 'Furniture since 1987.')] }, 'más corto');
     expect(n).toMatchObject({ outcome: 'nothing' });
-    expect(n.reply).toContain('Una parte no la pude aplicar: el texto de la portada. Escríbala');
+    expect(n.reply).toContain('No pude aplicar esto: el texto de la portada. Escríbamelo');
   });
 
   it('no changes left, a new phone, a color and too many items: the question says both things that were not done', async () => {

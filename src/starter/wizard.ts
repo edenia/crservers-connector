@@ -16,6 +16,8 @@ import { newId, type Call, type Changes, type FormDraft, type FormRow, type Form
  * publishDraft, which goes through StarterSiteService.publish and its overwrite checks.
  */
 
+const textPaths = (c: Changes) => c.texts.map((t) => `texts.${t.lang}.${t.slot}`);
+
 export interface FormSettings {
   /** Changes by message included per site, until it is published or its draft expires; 0 = the form's drafts are not available. */
   changes: number;
@@ -156,7 +158,7 @@ export class StarterForm {
           if (!p || p.id !== i.proposalId) throw new StarterError('draft_changed', 'That question is no longer open');
           const accepted = acceptedParts(this.d.renderer, cur.facts, cur.given, p.proposed, i.accept);
           const dropped = p.proposed.filter((x) => i.accept.includes(x.path) && !accepted.includes(x)).map((x) => ({ path: x.path, why: 'declined' }));
-          return this.change(site, cur, p.waiting, accepted, lang, startedAt, missedReply(lang, dropped, cur.facts.languages, accepted.map((x) => x.path)));
+          return this.change(site, cur, p.waiting, accepted, lang, startedAt, missedReply(lang, dropped, cur.facts.languages, [...accepted.map((x) => x.path), ...textPaths(p.waiting)]));
         }
         const req = buildRevise(this.d.renderer, cur.facts, cur.given, i.message, lang);
         const out = await cappedCall(this.ai(this.d.ai.timeoutMs), { serviceId: site.serviceId, kind: 'revise', round: cur.revision + 1 }, req);
@@ -172,17 +174,21 @@ export class StarterForm {
         }
         out.done(r.rejected.length && !r.proposed.length && !phrases(r.changes, [], lang).length ? 'rejected' : 'ai', r.rejected.map((x) => `${x.path}: ${x.why}`));
         const counts = phrases(r.changes, [], lang).length > 0;
-        const noneLeft = left <= 0 && (counts || r.textsWait);
+        const noneLeft = left <= 0 && (counts || !!r.waiting?.texts);
         if (counts && left <= 0) {
           if (!r.proposed.length) throw new StarterError('changes_used', 'The changes included with this draft are used up; details can still be corrected');
           r.changes = { texts: [], ...(r.changes.itemsSecond ? { itemsSecond: r.changes.itemsSecond } : {}) };
         }
+        // With no changes left only details can be corrected: the rest of the message is not named one by one.
+        const isDetail = (x: Missed) => x.path !== 'photo' && !x.path.startsWith('texts.');
         // The model may have said itself that there is no such photo.
-        const missed = r.rejected.filter((x) => x.path !== 'photo' || !r.notDone);
-        const done = [...r.changes.texts.map((t) => `texts.${t.lang}.${t.slot}`), ...r.proposed.map((x) => x.path)];
+        const missed = r.rejected.filter((x) => (noneLeft ? isDetail(x) : x.path !== 'photo' || !/foto|photo|imagen|image/i.test(r.notDone)));
+        const waits = r.waiting && (left <= 0 ? r.waiting.description && REPLY[lang].descriptionWaits : REPLY[lang].textsWait);
         const note = [
           r.tooManyItems ? REPLY[lang].tooManyItems : '',
-          ...(noneLeft ? [REPLY[lang].noneLeft] : [r.textsWait ? REPLY[lang].textsWait : '', r.notDone, missedReply(lang, missed, cur.facts.languages, done)]),
+          noneLeft ? REPLY[lang].noneLeft : r.notDone,
+          missedReply(lang, missed, cur.facts.languages, [...textPaths(r.changes), ...r.proposed.map((x) => x.path)]),
+          waits,
         ].filter(Boolean).join(' ');
         if (r.proposed.length) {
           const proposal = { id: newId(), proposed: r.proposed, waiting: r.changes };
@@ -204,7 +210,7 @@ export class StarterForm {
       const texts = changes.texts.filter((t) => slots.has(t.slot));
       const kept = accepted.filter((a) => !a.path.startsWith('texts.') || slots.has(a.path.split('.').slice(2).join('.')));
       // The plain wording that comes with a new fact was not asked for: nothing is said about it.
-      const gone: Missed[] = [...changes.texts.filter((t) => !texts.includes(t)).map((t) => `texts.${t.lang}.${t.slot}`), ...accepted.filter((a) => !kept.includes(a) && !a.plain).map((a) => a.path)].map((path) => ({ path, why: 'no place' }));
+      const gone: Missed[] = [...textPaths({ texts: changes.texts.filter((t) => !texts.includes(t)) }), ...accepted.filter((a) => !kept.includes(a) && !a.plain).map((a) => a.path)].map((path) => ({ path, why: 'no place' }));
       note = [note, missedReply(lang, gone, cur.facts.languages)].filter(Boolean).join(' ');
       changes = { ...changes, texts };
       accepted = kept;

@@ -336,6 +336,9 @@ export function formSuite(stores: () => Promise<Stores>): void {
       const own = r.validateFacts({ ...facts, template, languages: ['es'], photo: undefined });
       const read = (message: string, text: string, more: object = {}, given = {}) => readRevise(r, own, given, message, { items_changed: true, items, texts: [{ lang: 'es', slot: `${section}__title`, text, follows_fact: true }], ...more });
       expect(read('Ponga estos nueve recorridos', 'Elija lo suyo'), template).toMatchObject({ changes: { texts: [] }, proposed: [], waiting: { texts: true } });
+      for (const [m, x] of [['y encima ponga: Elija lo suyo', 'Elija lo suyo'], ["y arriba 'Bienvenidos'", 'Bienvenidos'], ['Cambie los títulos: Lo nuestro', 'Lo nuestro']] as const) {
+        expect(read(`Ponga estos nueve recorridos ${m}`, x), m).toMatchObject({ changes: { texts: [{ text: x }] } });
+      }
       // A short title that is also in the message, without asking for a title.
       expect(read('Estos son mis servicios ahora', 'Mis servicios'), template).toMatchObject({ changes: { texts: [] }, waiting: { texts: true } });
       const named = read('Ahora se llama Casa Verde. Ponga estos nueve recorridos', 'Lo nuevo de Casa Verde', { facts: [{ path: 'business.name', value: 'Casa Verde' }] }, { es: { [`${section}.title`]: `Lo nuevo de ${facts.business.name}` } });

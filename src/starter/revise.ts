@@ -317,12 +317,15 @@ export function readRevise(r: Renderer, facts: Facts, given: GivenSlots, message
   // with it. Not when the owner wrote them in the message, or when they follow another fact (the business's new name).
   if (unusable) {
     const plain = (x: string) => ` ${(x.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ')} `;
-    const own = /["“”«»]/.test(message) || / (sub)?(titulo|title|encabezado|heading|texto|text|frase|sentence|intro\p{L}*) /u.test(plain(message)) ? plain(message) : '';
+const own = plain(message);
+    // One or two words are easily in the message by chance: they count as written by the owner only next to such a sign.
+    const sign = /["“”«»‘]|(^|\s)'/.test(message) || / (diga|says?|(sub)?(titulo|title|encabezado|heading|texto|text|frase|sentence)s?|intro\p{L}*) /u.test(own);
+    const dictated = (x: string) => own.includes(plain(x)) && plain(x).trim().split(' ').length >= (sign ? 1 : 3);
     const over = rows(j.texts).filter((t) => LIST_TEXT.test(str(t.slot))).map((t) => ({ slot: str(t.slot), lang: facts.languages.find((l) => l === t.lang), text: stripMarkup(t.text) }));
     const stays = new Set(over.filter(({ slot, lang, text }) => {
       const spec = byKey.get(slot);
       const from = lang && spec ? texts[lang]![spec.id]! : '';
-      return (plain(text).trim() && own.includes(plain(text))) || saysProposed(text) || (allowed && from && !allowed(from, lang, { heading: spec?.type === 'heading' }));
+      return (plain(text).trim() && dictated(text)) || saysProposed(text) || (allowed && from && !allowed(from, lang, { heading: spec?.type === 'heading' }));
     }).map((x) => x.slot));
     for (const { slot } of over) if (!stays.has(slot)) waitingSlots.add(slot);
   }

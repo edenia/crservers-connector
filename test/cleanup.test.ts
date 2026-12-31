@@ -1,8 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { clientAreaEvents } from '../src/auth/events.js';
+import { b64url, hmac } from '../src/crypto.js';
 import { cleanup } from '../src/db/cleanup.js';
 import { migrate } from '../src/db/migrate.js';
+import { PgBlobStore, PgReleaseStore } from '../src/deploy/pgstores.js';
+import { SiteRepo } from '../src/sites.js';
 
 const DB = process.env.TEST_DATABASE_URL ?? 'postgres://postgres:devonly@127.0.0.1:54329/connector';
 const schema = `t_${randomBytes(6).toString('hex')}`;
@@ -60,6 +64,59 @@ describe('retention cleanup', () => {
     expect((await pool.query('SELECT count(*)::int n FROM tokens')).rows[0].n).toBe(2);
 
     expect(await cleanup(pool)).toMatchObject({ grants: 0, audit_log: 0 }); // idempotent
+  });
+});
+
+describe('undo copies of a terminated service', () => {
+  const KEY = randomBytes(32);
+  const add = async (serviceId: number, domain: string) => {
+    const id = randomUUID();
+    await pool.query(`INSERT INTO sites (id, service_id, domain, ftp_host, ftp_user, ftp_password_enc) VALUES ($1, $2, $3, 'h', 'u', 'x')`, [id, serviceId, domain]);
+    return id;
+  };
+  const publish = async (site: string, number: number) => {
+    const id = randomUUID();
+    await new PgBlobStore(pool).put(`${site}/${id}/0`, Buffer.from('<p>before</p>'));
+    await new PgReleaseStore(pool).add({ id, siteId: site, number, createdAt: new Date(), cause: 'publish', byApp: 'c', files: [{ path: 'index.html', beforeHash: 'a', beforeBlob: `${site}/${id}/0`, afterHash: 'b' }] });
+  };
+  const left = async (site: string) => [
+    (await pool.query('SELECT count(*)::int n FROM releases WHERE site_id = $1', [site])).rows[0].n,
+    (await pool.query(`SELECT count(*)::int n FROM blobs WHERE key LIKE $1 || '/%'`, [site])).rows[0].n,
+  ];
+  const send = async (event: string, serviceId: number, db: unknown = pool) => {
+    const handler = clientAreaEvents({ pool: db as pg.Pool, sites: new SiteRepo(pool, KEY), provider: { revokeSite: async () => 0 }, reqKey: KEY });
+    const body = Buffer.from(JSON.stringify({ at: Math.floor(Date.now() / 1000), nonce: randomBytes(8).toString('hex'), event, service_id: serviceId }));
+    let answer: unknown;
+    const res = { status: () => res, json: (x: unknown) => ((answer = x), res) } as never;
+    await handler({ body, get: () => b64url(hmac(KEY, body.toString('utf8'))) } as never, res);
+    return answer;
+  };
+
+  it('terminate deletes them for every site of the service, and for no other; suspend and an owner change keep them', async () => {
+    const [main, sub, other] = [await add(20, 'b.example'), await add(20, 's.b.example'), await add(21, 'c.example')];
+    for (const s of [main, sub, other]) await publish(s, 1);
+    await pool.query(`INSERT INTO blobs (key, data) VALUES ($1, 'x')`, [`${main}/${randomUUID()}/0`]); // a publish that was cut off: no release names it
+    for (const event of ['suspend', 'revoke', 'unsuspend']) expect(await send(event, 20)).toEqual({ ok: true });
+    await cleanup(pool);
+    expect([await left(main), await left(sub)]).toEqual([[1, 2], [1, 1]]);
+    expect(await send('terminate', 20)).toEqual({ ok: true });
+    expect([await left(main), await left(sub), await left(other)]).toEqual([[0, 0], [0, 0], [1, 1]]);
+  });
+
+  it('the daily clean-up catches what the event missed, and a restored service keeps its new copies', async () => {
+    const site = await add(22, 'd.example');
+    await publish(site, 1);
+    const broken = { query: async (sql: string, args?: unknown[]) => (sql.includes('blobs') ? Promise.reject(new Error('down')) : pool.query(sql, args as never)) };
+    expect(await send('terminate', 22, broken)).toEqual({ ok: true });
+    expect(await left(site)).toEqual([1, 1]);
+    expect(await cleanup(pool)).toMatchObject({ releases_terminated: 1 });
+    expect(await left(site)).toEqual([0, 0]);
+
+    await send('unsuspend', 22); // restored
+    await publish(site, 1);
+    await send('suspend', 22);
+    expect(await cleanup(pool)).toMatchObject({ releases_terminated: 0 });
+    expect(await left(site)).toEqual([1, 1]);
   });
 });
 

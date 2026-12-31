@@ -343,7 +343,7 @@ A daily job deletes what's past its period (`src/db/cleanup.ts`). The public pri
 | Drafts and their staged files | Until published or discarded, at most 24 hours |
 | Preview links | 1 hour |
 | Upload links | 1 hour (the files they bring are draft files: see above) |
-| Undo copies | The last 5 publishes per site |
+| Undo copies (`releases`, `blobs`) | The last 5 publishes per site; deleted when the service is terminated (at the event, and again by the daily job, which also catches a publish that was still running). A new owner keeps them with the site. A service terminated before migration 023 is not marked: its copies need a one-time clean-up by hand |
 | Activity log | 12 months |
 | Connections (grants) and their tokens | While active; deleted 90 days after revocation |
 | Expired tokens | Deleted a day after expiry |

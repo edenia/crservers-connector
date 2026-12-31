@@ -17,6 +17,16 @@ export const RETENTION = {
   feedbackDays: 365,
 } as const;
 
+/**
+ * Deletes the undo copies (releases and the earlier files they hold) of terminated services: at the event, and again
+ * every day, which also catches a publish that was still running then and an event whose clean-up failed. Blob keys
+ * start with the site's id (src/deploy/core.ts), so copies whose release was never recorded go too.
+ */
+export const FORGET_UNDO_COPIES = `
+  WITH gone AS (SELECT id FROM sites WHERE terminated_at IS NOT NULL AND status = 'frozen'),
+       files AS (DELETE FROM blobs WHERE split_part(key, '/', 1) IN (SELECT id::text FROM gone))
+  DELETE FROM releases WHERE site_id IN (SELECT id FROM gone)`;
+
 export type CleanupCounts = Record<string, number>;
 
 /** Deletes what's past its retention period. Safe to run concurrently (advisory lock) and repeatedly. */
@@ -43,6 +53,7 @@ export async function cleanup(pool: Pool): Promise<CleanupCounts> {
       await run('drafts', `DELETE FROM drafts WHERE expires_at < now()`);
       // Drafts of the website form: 7 days after their last change (src/starter/wizardstore.ts).
       await run('starter_previews', `DELETE FROM starter_previews WHERE expires_at < now()`);
+      await run('releases_terminated', FORGET_UNDO_COPIES);
       // Tokens: expired ones are dead weight.
       await run('tokens_expired', `DELETE FROM tokens WHERE expires_at < now() - interval '1 day'`);
       // Revoked connections, 90 days after revocation, with everything that points at them.

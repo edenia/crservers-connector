@@ -120,10 +120,15 @@ export class SiteRepo {
     );
   }
 
-  /** Every site of the service (lifecycle events apply to the whole hosting service). */
+  /** Every site of the service (lifecycle events apply to the whole hosting service). An active service is no longer terminated. */
   async setStatus(serviceId: number, status: Site['status']): Promise<Site[]> {
-    const r = await this.pool.query(`UPDATE sites SET status = $2 WHERE service_id = $1 RETURNING ${COLS}`, [serviceId, status]);
+    const r = await this.pool.query(`UPDATE sites SET status = $2, terminated_at = CASE WHEN $2 = 'active' THEN NULL ELSE terminated_at END WHERE service_id = $1 RETURNING ${COLS}`, [serviceId, status]);
     return r.rows.map(toSite);
+  }
+
+  /** The service was terminated: paused, and marked so that its undo copies go (src/db/cleanup.ts, forgetUndoCopies). */
+  async setTerminated(serviceId: number): Promise<void> {
+    await this.pool.query(`UPDATE sites SET status = 'frozen', terminated_at = now() WHERE service_id = $1`, [serviceId]);
   }
 
   /** Server (host:port) and user of every site of the service, as src/deploy/ftplogins.ts keys them. No passwords. */

@@ -120,13 +120,13 @@ export class SiteRepo {
     );
   }
 
-  /** Every site of the service (lifecycle events apply to the whole hosting service). An active service is no longer terminated. */
+  /** Every site of the service (lifecycle events apply to the whole hosting service). A service that is or was active until now isn't terminated: also when it was set active by hand, with the mark still there. */
   async setStatus(serviceId: number, status: Site['status']): Promise<Site[]> {
-    const r = await this.pool.query(`UPDATE sites SET status = $2, terminated_at = CASE WHEN $2 = 'active' THEN NULL ELSE terminated_at END WHERE service_id = $1 RETURNING ${COLS}`, [serviceId, status]);
+    const r = await this.pool.query(`UPDATE sites SET status = $2, terminated_at = CASE WHEN $2 = 'active' OR status = 'active' THEN NULL ELSE terminated_at END WHERE service_id = $1 RETURNING ${COLS}`, [serviceId, status]);
     return r.rows.map(toSite);
   }
 
-  /** The service was terminated: paused, and marked so that its undo copies go (src/db/cleanup.ts, forgetUndoCopies). */
+  /** The service was terminated: paused, and marked so that its undo copies go (FORGET_UNDO_COPIES in src/db/cleanup.ts). */
   async setTerminated(serviceId: number): Promise<void> {
     await this.pool.query(`UPDATE sites SET status = 'frozen', terminated_at = now() WHERE service_id = $1`, [serviceId]);
   }

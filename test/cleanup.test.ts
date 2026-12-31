@@ -96,8 +96,10 @@ describe('undo copies of a terminated service', () => {
     const [main, sub, other] = [await add(20, 'b.example'), await add(20, 's.b.example'), await add(21, 'c.example')];
     for (const s of [main, sub, other]) await publish(s, 1);
     await pool.query(`INSERT INTO blobs (key, data) VALUES ($1, 'x')`, [`${main}/${randomUUID()}/0`]); // a publish that was cut off: no release names it
-    for (const event of ['suspend', 'revoke', 'unsuspend']) expect(await send(event, 20)).toEqual({ ok: true });
-    await cleanup(pool);
+    for (const event of ['suspend', 'revoke', 'unsuspend']) {
+      expect(await send(event, 20)).toEqual({ ok: true });
+      await cleanup(pool);
+    }
     expect([await left(main), await left(sub)]).toEqual([[1, 2], [1, 1]]);
     expect(await send('terminate', 20)).toEqual({ ok: true });
     expect([await left(main), await left(sub), await left(other)]).toEqual([[0, 0], [0, 0], [1, 1]]);
@@ -112,6 +114,17 @@ describe('undo copies of a terminated service', () => {
     expect(await cleanup(pool)).toMatchObject({ releases_terminated: 1 });
     expect(await left(site)).toEqual([0, 0]);
 
+    await pool.query(`UPDATE sites SET status = 'active' WHERE service_id = 22`); // restored by hand: the mark is still there
+    await publish(site, 1);
+    await cleanup(pool);
+    expect(await left(site)).toEqual([1, 1]);
+    await send('suspend', 22); // for a late payment
+    await cleanup(pool);
+    expect(await left(site)).toEqual([1, 1]);
+
+    await send('terminate', 22);
+    await send('terminate', 22); // sent twice
+    expect(await left(site)).toEqual([0, 0]);
     await send('unsuspend', 22); // restored
     await publish(site, 1);
     await send('suspend', 22);

@@ -13,7 +13,7 @@ export const RETENTION = {
   approvalDays: 90,
   /** Support records of tool calls and session starts (src/db/support.ts). */
   supportDays: 30,
-  /** Undo copies of a terminated service, counted from the termination. */
+  /** Undo copies of a terminated service, counted from the termination. The policy doesn't name this one yet. */
   terminatedCopiesDays: 7,
   /** Feedback sent from the chat (src/feedback/feedback.ts). */
   feedbackDays: 365,

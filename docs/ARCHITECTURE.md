@@ -95,7 +95,7 @@ The client area also reports what happens to the hosting service, signed with th
 | Suspended | Publishing paused (tools say so) | Suspended |
 | Reactivated | Publishing resumed | Reactivated |
 | Terminated | Paused for good, its sites taken out of every connection; its undo copies are deleted 7 days later | Deleted |
-| Transferred to another client | Its sites taken out of every connection | Unchanged |
+| Transferred to another client | Its sites taken out of every connection; the undo copies of a terminated service deleted | Unchanged |
 
 A connection that loses all its sites this way is revoked. One that also covers sites of another service keeps working for those.
 

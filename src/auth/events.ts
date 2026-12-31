@@ -44,7 +44,7 @@ export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pic
       await d.forgetStarter(ev.serviceId, { releaseDraft: ev.event === 'revoke' }).catch((e: Error) => console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_forget_failed', service_id: ev.serviceId, error: e.message.slice(0, 200) })));
     }
     if (ev.event === 'revoke') {
-      // A failure must not fail the event: logged, to be done by hand.
+      // A failure must not fail the event: logged, and the daily clean-up does it on day 7, unless the site is active again before.
       await d.pool.query(FORGET_ON_OWNER_CHANGE, [ev.serviceId]).catch((e: Error) => console.error(JSON.stringify({ t: new Date().toISOString(), event: 'undo_copies_forget_failed', service_id: ev.serviceId, error: e.message.slice(0, 200) })));
     }
     console.log(JSON.stringify({ t: new Date().toISOString(), event: `client_area_${ev.event}`, service_id: ev.serviceId, sites: sites.length, revoked }));

@@ -113,6 +113,23 @@ describe('undo copies of a terminated service', () => {
     expect([await left(main), await left(sub), await left(other)]).toEqual([[0, 0], [0, 0], [1, 1]]);
   });
 
+  it('a service suspended first, the usual way to a termination, loses them too; a late suspend event changes nothing', async () => {
+    const site = await add(23, 'e.example');
+    await publish(site, 1);
+    for (const event of ['suspend', 'terminate', 'suspend']) await send(event, 23);
+    await daysLater(23, 8);
+    await cleanup(pool);
+    expect(await left(site)).toEqual([0, 0]);
+  });
+
+  it('a terminated service that moves to another client loses them at once', async () => {
+    const [moved, other] = [await add(24, 'f.example'), await add(25, 'g.example')];
+    for (const s of [moved, other]) await publish(s, 1);
+    for (const id of [24, 25]) await send('terminate', id);
+    await send('revoke', 24);
+    expect([await left(moved), await left(other)]).toEqual([[0, 0], [1, 1]]);
+  });
+
   it('a service restored within the 7 days keeps them, also when it was set active by hand', async () => {
     const site = await add(22, 'd.example');
     await publish(site, 1);

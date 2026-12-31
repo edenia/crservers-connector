@@ -491,6 +491,11 @@ const MIGRATIONS: { id: string; sql: string }[] = [
       ALTER TABLE starter_drafts ADD COLUMN round integer;
     `,
   },
+  {
+    // Tells a terminated service from a suspended one (both are 'frozen'): only a terminated one loses its undo copies.
+    id: '023_sites_terminated_at',
+    sql: `ALTER TABLE sites ADD COLUMN terminated_at timestamptz;`,
+  },
 ];
 
 export async function migrate(pool: Pool): Promise<string[]> {

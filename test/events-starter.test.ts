@@ -13,7 +13,7 @@ const KEY = randomBytes(32);
 async function send(event: string, calls: { serviceId: number; releaseDraft: boolean }[], logins = new FtpLogins()) {
   const handler = clientAreaEvents({
     pool: { query: async () => ({ rowCount: 1, rows: [] }) } as never,
-    sites: { byService: async () => [], setStatus: async () => [], ftpUsers: async () => [{ host: 'h:21', user: 'u' }] } as never,
+    sites: { byService: async () => [], setStatus: async () => [], setTerminated: async () => undefined, ftpUsers: async () => [{ host: 'h:21', user: 'u' }] } as never,
     provider: { revokeSite: async () => 0 },
     reqKey: KEY,
     logins,

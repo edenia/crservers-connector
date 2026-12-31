@@ -83,8 +83,8 @@ describe('undo copies of a terminated service', () => {
     (await pool.query('SELECT count(*)::int n FROM releases WHERE site_id = $1', [site])).rows[0].n,
     (await pool.query(`SELECT count(*)::int n FROM blobs WHERE key LIKE $1 || '/%'`, [site])).rows[0].n,
   ];
-  const send = async (event: string, serviceId: number, db: unknown = pool) => {
-    const handler = clientAreaEvents({ pool: db as pg.Pool, sites: new SiteRepo(pool, KEY), provider: { revokeSite: async () => 0 }, reqKey: KEY });
+  const send = async (event: string, serviceId: number) => {
+    const handler = clientAreaEvents({ pool, sites: new SiteRepo(pool, KEY), provider: { revokeSite: async () => 0 }, reqKey: KEY });
     const body = Buffer.from(JSON.stringify({ at: Math.floor(Date.now() / 1000), nonce: randomBytes(8).toString('hex'), event, service_id: serviceId }));
     let answer: unknown;
     const res = { status: () => res, json: (x: unknown) => ((answer = x), res) } as never;
@@ -92,43 +92,49 @@ describe('undo copies of a terminated service', () => {
     return answer;
   };
 
-  it('terminate deletes them for every site of the service, and for no other; suspend and an owner change keep them', async () => {
+  /** Moves the mark back, as if the event had come that many days ago. */
+  const daysLater = (serviceId: number, n: number) => pool.query(`UPDATE sites SET terminated_at = terminated_at - make_interval(days => $2) WHERE service_id = $1`, [serviceId, n]);
+
+  it('terminate: every site of the service loses them after 7 days, no other does; suspend and an owner change keep them', async () => {
     const [main, sub, other] = [await add(20, 'b.example'), await add(20, 's.b.example'), await add(21, 'c.example')];
     for (const s of [main, sub, other]) await publish(s, 1);
     await pool.query(`INSERT INTO blobs (key, data) VALUES ($1, 'x')`, [`${main}/${randomUUID()}/0`]); // a publish that was cut off: no release names it
-    for (const event of ['suspend', 'revoke', 'unsuspend']) {
+    for (const event of ['suspend', 'revoke', 'unsuspend', 'terminate']) {
       expect(await send(event, 20)).toEqual({ ok: true });
       await cleanup(pool);
     }
+    await daysLater(20, 6);
+    expect(await cleanup(pool)).toMatchObject({ releases_terminated: 0 });
     expect([await left(main), await left(sub)]).toEqual([[1, 2], [1, 1]]);
-    expect(await send('terminate', 20)).toEqual({ ok: true });
+    expect(await send('terminate', 20)).toEqual({ ok: true }); // sent twice: the wait doesn't start again
+    await publish(sub, 2); // was still running
+    await daysLater(20, 2);
+    expect(await cleanup(pool)).toMatchObject({ releases_terminated: 3 });
     expect([await left(main), await left(sub), await left(other)]).toEqual([[0, 0], [0, 0], [1, 1]]);
   });
 
-  it('the daily clean-up catches what the event missed, and a restored service keeps its new copies', async () => {
+  it('a service restored within the 7 days keeps them, also when it was set active by hand', async () => {
     const site = await add(22, 'd.example');
     await publish(site, 1);
-    const broken = { query: async (sql: string, args?: unknown[]) => (sql.includes('blobs') ? Promise.reject(new Error('down')) : pool.query(sql, args as never)) };
-    expect(await send('terminate', 22, broken)).toEqual({ ok: true });
-    expect(await left(site)).toEqual([1, 1]);
-    expect(await cleanup(pool)).toMatchObject({ releases_terminated: 1 });
-    expect(await left(site)).toEqual([0, 0]);
-
-    await pool.query(`UPDATE sites SET status = 'active' WHERE service_id = 22`); // restored by hand: the mark is still there
-    await publish(site, 1);
-    await cleanup(pool);
-    expect(await left(site)).toEqual([1, 1]);
+    await send('terminate', 22);
+    await send('unsuspend', 22);
     await send('suspend', 22); // for a late payment
+    await daysLater(22, 30);
     await cleanup(pool);
     expect(await left(site)).toEqual([1, 1]);
 
     await send('terminate', 22);
-    await send('terminate', 22); // sent twice
-    expect(await left(site)).toEqual([0, 0]);
-    await send('unsuspend', 22); // restored
-    await publish(site, 1);
+    await daysLater(22, 30);
+    await pool.query(`UPDATE sites SET status = 'active' WHERE service_id = 22`); // the old mark is still there
+    await cleanup(pool);
+    expect(await left(site)).toEqual([1, 1]);
+    await send('terminate', 22); // again: a new wait, not the old one
+    await cleanup(pool);
+    expect(await left(site)).toEqual([1, 1]);
+    await pool.query(`UPDATE sites SET status = 'active' WHERE service_id = 22`);
+    await daysLater(22, 30);
     await send('suspend', 22);
-    expect(await cleanup(pool)).toMatchObject({ releases_terminated: 0 });
+    await cleanup(pool);
     expect(await left(site)).toEqual([1, 1]);
   });
 });

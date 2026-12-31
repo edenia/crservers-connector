@@ -94,7 +94,7 @@ The client area also reports what happens to the hosting service, signed with th
 |---|---|---|
 | Suspended | Publishing paused (tools say so) | Suspended |
 | Reactivated | Publishing resumed | Reactivated |
-| Terminated | Paused for good, its sites taken out of every connection, and its undo copies deleted | Deleted |
+| Terminated | Paused for good, its sites taken out of every connection; its undo copies are deleted 7 days later | Deleted |
 | Transferred to another client | Its sites taken out of every connection | Unchanged |
 
 A connection that loses all its sites this way is revoked. One that also covers sites of another service keeps working for those.
@@ -343,7 +343,7 @@ A daily job deletes what's past its period (`src/db/cleanup.ts`). The public pri
 | Drafts and their staged files | Until published or discarded, at most 24 hours |
 | Preview links | 1 hour |
 | Upload links | 1 hour (the files they bring are draft files: see above) |
-| Undo copies (`releases`, `blobs`) | The last 5 publishes per site; deleted when the service is terminated (at the event, and again by the daily job, which also catches a publish that was still running). A new owner keeps them with the site. A service terminated before migration 023, or whose terminate event never arrived (HostBill sends it once), is not marked: its copies need a clean-up by hand |
+| Undo copies (`releases`, `blobs`) | The last 5 publishes per site; deleted by the daily job once the service has been terminated for 7 days, so that a termination by mistake can be put right (a restored service keeps them). A new owner keeps them with the site. A service terminated before migration 023, or whose terminate event never arrived (HostBill sends it once), is not marked: its copies need a clean-up by hand |
 | Activity log | 12 months |
 | Connections (grants) and their tokens | While active; deleted 90 days after revocation |
 | Expired tokens | Deleted a day after expiry |

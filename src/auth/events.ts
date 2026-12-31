@@ -1,6 +1,5 @@
 import type { Request, Response } from 'express';
 import type { Pool } from 'pg';
-import { FORGET_UNDO_COPIES } from '../db/cleanup.js';
 import { ftpLogins, type FtpLogins } from '../deploy/ftplogins.js';
 import type { SiteRepo } from '../sites.js';
 import type { ConnectorOAuthProvider } from './provider.js';
@@ -14,7 +13,8 @@ import { verifyEvent } from './sitesetup.js';
  * - unsuspend: resumed;
  * - terminate: paused for good and every connection revoked;
  * - revoke: the service changed owner; its sites are taken out of every connection.
- * terminate also deletes the undo copies of earlier publishes; a new owner keeps them, with the site they belong to.
+ * terminate also marks the sites: the daily clean-up deletes their undo copies 7 days later (src/db/cleanup.ts). A new
+ * owner keeps them, with the site they belong to.
  * terminate and revoke also drop the stored starter-site facts and draft texts (src/starter/site.ts).
  */
 export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pick<ConnectorOAuthProvider, 'revokeSite'>; reqKey: Buffer; logins?: FtpLogins; forgetStarter?: (serviceId: number, opts: { releaseDraft: boolean }) => Promise<void> }) {
@@ -41,10 +41,6 @@ export function clientAreaEvents(d: { pool: Pool; sites: SiteRepo; provider: Pic
     if ((ev.event === 'terminate' || ev.event === 'revoke') && d.forgetStarter) {
       // Only an owner change frees the one AI draft for the new owner; a terminated service re-created keeps it used.
       await d.forgetStarter(ev.serviceId, { releaseDraft: ev.event === 'revoke' }).catch((e: Error) => console.error(JSON.stringify({ t: new Date().toISOString(), event: 'starter_forget_failed', service_id: ev.serviceId, error: e.message.slice(0, 200) })));
-    }
-    if (ev.event === 'terminate') {
-      // A failure must not fail the event: the daily clean-up does it again.
-      await d.pool.query(FORGET_UNDO_COPIES).catch((e: Error) => console.error(JSON.stringify({ t: new Date().toISOString(), event: 'undo_copies_forget_failed', service_id: ev.serviceId, error: e.message.slice(0, 200) })));
     }
     console.log(JSON.stringify({ t: new Date().toISOString(), event: `client_area_${ev.event}`, service_id: ev.serviceId, sites: sites.length, revoked }));
     res.json({ ok: true });

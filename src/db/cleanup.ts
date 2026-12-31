@@ -18,12 +18,12 @@ export const RETENTION = {
 } as const;
 
 /**
- * Deletes the undo copies (releases and the earlier files they hold) of terminated services: at the event, and again
- * every day, which also catches a publish that was still running then and an event whose clean-up failed. Blob keys
- * start with the site's id (src/deploy/core.ts), so copies whose release was never recorded go too.
+ * Deletes the undo copies (releases and the earlier files they hold) of services terminated more than 7 days ago: until
+ * then a termination by mistake can be put right. Running every day, it also catches a publish that was still running at
+ * the event. Blob keys start with the site's id (src/deploy/core.ts), so copies whose release was never recorded go too.
  */
-export const FORGET_UNDO_COPIES = `
-  WITH gone AS (SELECT id FROM sites WHERE terminated_at IS NOT NULL AND status = 'frozen'),
+const FORGET_UNDO_COPIES = `
+  WITH gone AS (SELECT id FROM sites WHERE terminated_at < now() - interval '7 days' AND status = 'frozen'),
        files AS (DELETE FROM blobs WHERE split_part(key, '/', 1) IN (SELECT id::text FROM gone))
   DELETE FROM releases WHERE site_id IN (SELECT id FROM gone)`;
 

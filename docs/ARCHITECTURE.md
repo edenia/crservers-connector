@@ -94,8 +94,8 @@ The client area also reports what happens to the hosting service, signed with th
 |---|---|---|
 | Suspended | Publishing paused (tools say so) | Suspended |
 | Reactivated | Publishing resumed | Reactivated |
-| Terminated | Paused for good, its sites taken out of every connection, and its undo copies deleted | Deleted |
-| Transferred to another client | Its sites taken out of every connection | Unchanged |
+| Terminated | Paused for good, its sites taken out of every connection; its undo copies are deleted 7 days later | Deleted |
+| Transferred to another client | Its sites taken out of every connection; the undo copies of a terminated service deleted (two rare exceptions: [Data retention](#data-retention)) | Unchanged |
 
 A connection that loses all its sites this way is revoked. One that also covers sites of another service keeps working for those.
 
@@ -343,7 +343,7 @@ A daily job deletes what's past its period (`src/db/cleanup.ts`). The public pri
 | Drafts and their staged files | Until published or discarded, at most 24 hours |
 | Preview links | 1 hour |
 | Upload links | 1 hour (the files they bring are draft files: see above) |
-| Undo copies (`releases`, `blobs`) | The last 5 publishes per site; deleted when the service is terminated (at the event, and again by the daily job, which also catches a publish that was still running). A new owner keeps them with the site. A service terminated before migration 023, or whose terminate event never arrived (HostBill sends it once), is not marked: its copies need a clean-up by hand |
+| Undo copies (`releases`, `blobs`) | The last 5 publishes per site; deleted by the daily job once the service has been terminated for 7 days, so that a termination by mistake can be put right. **Restoring a service:** it keeps them only if the connector hears of it within the 7 days. HostBill sends no event when a service is set back to Active by hand; the client area reports it when the client connects an assistant again. Otherwise set the site active by hand (`UPDATE sites SET status = 'active' WHERE service_id = N`, once the service is active in HostBill). An undo also needs the live files as last published, so put those back from the hosting backup first. A new owner keeps the copies with the site, except those of a terminated service, which go at the owner change. Two rare exceptions, accepted: that deletion fails (logged as `undo_copies_forget_failed`), or a publish that was already going live at the termination finishes after the owner change and records its copies then. The daily job deletes what is left on day 7, unless the new owner reactivates the service first: then the copies stay in the site's history, and the new owner can see its dates and file names and, if the live files are still as last published, undo to them. A service terminated before migration 023, or whose terminate event never arrived (HostBill sends it once), is not marked: its copies need a clean-up by hand |
 | Activity log | 12 months |
 | Connections (grants) and their tokens | While active; deleted 90 days after revocation |
 | Expired tokens | Deleted a day after expiry |

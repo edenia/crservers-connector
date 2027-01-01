@@ -13,19 +13,26 @@ export const RETENTION = {
   approvalDays: 90,
   /** Support records of tool calls and session starts (src/db/support.ts). */
   supportDays: 30,
+  /** Undo copies of a terminated service, counted from the termination. The policy doesn't name this one yet. */
+  terminatedCopiesDays: 7,
   /** Feedback sent from the chat (src/feedback/feedback.ts). */
   feedbackDays: 365,
 } as const;
 
 /**
- * Deletes the undo copies (releases and the earlier files they hold) of terminated services: at the event, and again
- * every day, which also catches a publish that was still running then and an event whose clean-up failed. Blob keys
+ * Deletes the undo copies (releases and the earlier files they hold) of the terminated services that match. Blob keys
  * start with the site's id (src/deploy/core.ts), so copies whose release was never recorded go too.
  */
-export const FORGET_UNDO_COPIES = `
-  WITH gone AS (SELECT id FROM sites WHERE terminated_at IS NOT NULL AND status = 'frozen'),
+const forgetUndoCopies = (which: string) => `
+  WITH gone AS (SELECT id FROM sites WHERE terminated_at IS NOT NULL AND status = 'frozen' AND ${which}),
        files AS (DELETE FROM blobs WHERE split_part(key, '/', 1) IN (SELECT id::text FROM gone))
   DELETE FROM releases WHERE site_id IN (SELECT id FROM gone)`;
+
+/** Every day, days after the termination ($1): until then one made by mistake can be put right. */
+const FORGET_TERMINATED = forgetUndoCopies('terminated_at < now() - make_interval(days => $1)');
+
+/** A terminated service ($1) that moves to another client: at once, the new owner must not get the old one's files. */
+export const FORGET_ON_OWNER_CHANGE = forgetUndoCopies('service_id = $1');
 
 export type CleanupCounts = Record<string, number>;
 
@@ -53,7 +60,7 @@ export async function cleanup(pool: Pool): Promise<CleanupCounts> {
       await run('drafts', `DELETE FROM drafts WHERE expires_at < now()`);
       // Drafts of the website form: 7 days after their last change (src/starter/wizardstore.ts).
       await run('starter_previews', `DELETE FROM starter_previews WHERE expires_at < now()`);
-      await run('releases_terminated', FORGET_UNDO_COPIES);
+      await run('releases_terminated', FORGET_TERMINATED, [RETENTION.terminatedCopiesDays]);
       // Tokens: expired ones are dead weight.
       await run('tokens_expired', `DELETE FROM tokens WHERE expires_at < now() - interval '1 day'`);
       // Revoked connections, 90 days after revocation, with everything that points at them.

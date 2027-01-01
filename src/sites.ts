@@ -126,9 +126,12 @@ export class SiteRepo {
     return r.rows.map(toSite);
   }
 
-  /** The service was terminated: paused, and marked so that its undo copies go (FORGET_UNDO_COPIES in src/db/cleanup.ts). */
+  /**
+   * The service was terminated: paused, and marked so that its undo copies go 7 days later (src/db/cleanup.ts). The event
+   * sent twice doesn't start the wait again; a mark left on a site that was active since (set by hand) doesn't count.
+   */
   async setTerminated(serviceId: number): Promise<void> {
-    await this.pool.query(`UPDATE sites SET status = 'frozen', terminated_at = now() WHERE service_id = $1`, [serviceId]);
+    await this.pool.query(`UPDATE sites SET status = 'frozen', terminated_at = CASE WHEN status = 'active' THEN now() ELSE COALESCE(terminated_at, now()) END WHERE service_id = $1`, [serviceId]);
   }
 
   /** Server (host:port) and user of every site of the service, as src/deploy/ftplogins.ts keys them. No passwords. */
